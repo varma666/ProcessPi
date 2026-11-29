@@ -190,3 +190,36 @@ def test_a_flash_drum_with_liquid_recycle_closes_every_balance():
     assert recycle.mass_flow().value == pytest.approx(product.mass_flow().value, rel=1e-9)
     # The vapour is richer in benzene than the feed, the product poorer.
     assert vapor.components["Benzene"] > 0.5 > product.components["Benzene"]
+
+
+def test_the_recycle_loop_vaporises_what_one_flash_of_the_feed_would():
+    # Vapour and product leave at the drum's equilibrium compositions, so at
+    # steady state together they are one flash of the fresh feed at 95 C.
+    def run(with_recycle):
+        t = Temperature(25, "C")
+        feed = MaterialStream("feed", component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=t,
+                                                        pressure=ATM, phase="liquid"),
+                              temperature=t, pressure=ATM, molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid")
+        vapor, liquid = MaterialStream("vapor"), MaterialStream("liquid")
+        drum = FlashDrum("D", temperature=Temperature(95, "C"))
+        fs = Flowsheet("f")
+        if with_recycle:
+            mixed, product, recycle = MaterialStream("mixed"), MaterialStream("product"), MaterialStream("recycle")
+            m, sp = Mixer("M"), Splitter("S", {"product": 0.5, "recycle": 0.5})
+            fs.connect(feed, m, "in1")
+            fs.connect(mixed, m, "out", drum, "in")
+            fs.connect(liquid, drum, "liquid", sp, "in")
+            fs.connect(recycle, sp, "recycle", m, "in2")
+            sp.connect_outlet("product", product)
+        else:
+            fs.connect(feed, drum, "in")
+            drum.connect_outlet("liquid", liquid)
+        drum.connect_outlet("vapor", vapor)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fs.run(tolerance=1e-10, max_iterations=200)
+        return vapor
+
+    looped, single = run(True), run(False)
+    assert looped.molar_flow().value == pytest.approx(single.molar_flow().value, rel=1e-8)
+    assert looped.components == pytest.approx(single.components, rel=1e-8)
