@@ -88,17 +88,3 @@ class Helium(Component):
     # Vapour viscosity, DIPPR Eq. 102, Pa s, 20.00-2000 K:
     # Table 2-312, p. 2-423 (cmpd. no. 157, Helium-4).
     _vapor_viscosity_constants = [3.253E-07, 0.7162, -9.6, 107]
-
-    def _ideal_gas_specific_heat(self):
-        """Ideal-gas Cp from Table 2-155's polynomial, in the gas phase:
-
-            Cp = C1 + C2*T + C3*T^2 + C4*T^3 + C5*T^4
-
-        Cp in J/(kmol K), T in K. The base class evaluates Table 2-156's DIPPR
-        Eq. 107, which has no row for this compound.
-        """
-        if self.phase.value != "gas":
-            return None
-        T = self.temperature.to("K").value
-        cp_kmol = sum(c * T ** i for i, c in enumerate(self._ideal_gas_heat_capacity_polynomial))
-        return SpecificHeat(cp_kmol / self.molecular_weight, "J/kgK")
