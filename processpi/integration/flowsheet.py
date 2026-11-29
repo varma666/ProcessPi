@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Union
 from ..equipment.base import Equipment
 from ..streams.energy import EnergyStream
 from ..streams.material import MaterialStream
+from ..units import MassFlowRate
 from .recycle import plan, solve_loop
 
 
@@ -19,10 +20,16 @@ class Flowsheet:
     - Auto-build execution order from connections
     - Run equipment automatically
     - Collect results for summary
+
+    Args:
+        name: flowsheet name.
+        verbose: print each unit as it runs, and how each recycle loop
+            converged (default False: run quietly).
     """
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, verbose: bool = False):
         self.name = name
+        self.verbose = verbose
         self.equipment: List[Equipment] = []
         self.material_streams: List[MaterialStream] = []
         self.energy_streams: List[EnergyStream] = []
@@ -197,20 +204,95 @@ class Flowsheet:
                     rest[0].data = rest[0].simulate()
                 else:
                     order, tears = rest
-                    loops.append(solve_loop(order, tears, max_iterations, tolerance, method,
-                                            q_min, q_max, self._announce))
+                    report = solve_loop(order, tears, max_iterations, tolerance, method,
+                                        q_min, q_max, self._announce)
+                    loops.append(report)
+                    if self.verbose:
+                        state = "converged" if report["converged"] else "NOT converged"
+                        print(f"Loop {', '.join(report['units'])}: {state} in {report['iterations']} passes "
+                              f"(tear: {', '.join(report['tear_streams'])}, error {report['error']:.3g})")
         self.convergence = {"converged": all(r["converged"] for r in loops), "loops": loops}
         return self.convergence
 
-    @staticmethod
-    def _announce(unit):
-        print(f"➡️ Running {unit.name} ({unit.__class__.__name__})")
+    def _announce(self, unit):
+        if self.verbose:
+            print(f"Running {unit.name} ({unit.__class__.__name__})")
 
     def solve_sequential(self):
         """Simple sequential solve in registration order."""
         for unit in self.equipment:
-            print(f"➡️ Running {unit.name} ({unit.__class__.__name__})")
+            self._announce(unit)
             unit.data = unit.simulate()
+
+    # --------------------------
+    # Stream table
+    # --------------------------
+    def _all_streams(self) -> List[MaterialStream]:
+        """Registered material streams, then any other stream on a unit port, in unit order."""
+        streams = list(self.material_streams)
+        seen = {id(s) for s in streams}
+        for unit in self.equipment:
+            for ports in (unit.inlets, unit.outlets):
+                for stream in ports.values_ordered():
+                    if isinstance(stream, MaterialStream) and id(stream) not in seen:
+                        streams.append(stream)
+                        seen.add(id(stream))
+        return streams
+
+    def stream_table(self) -> List[Dict]:
+        """
+        One row per material stream: ``stream``, ``from`` and ``to``
+        ("unit:port", or None at the flowsheet boundary), ``phase``,
+        ``temperature``, ``pressure``, ``mass_flow``, ``molar_flow``,
+        ``composition`` ({name: fraction}) and its ``basis``.
+        """
+        sources, destinations = {}, {}
+        for unit in self.equipment:
+            for port, stream in zip(unit.outlets._order, unit.outlets.values_ordered()):
+                if stream is not None:
+                    sources[id(stream)] = f"{unit.name}:{port}"
+            for port, stream in zip(unit.inlets._order, unit.inlets.values_ordered()):
+                if stream is not None:
+                    destinations[id(stream)] = f"{unit.name}:{port}"
+        rows = []
+        for s in self._all_streams():
+            molar = s.molar_flow()
+            mass = s.mass_flow()
+            if mass is None and molar is not None and s.avg_mw():
+                mass = MassFlowRate(molar.to("mol/s").value * s.avg_mw(), "kg/s")
+            rows.append({
+                "stream": s.name,
+                "from": sources.get(id(s)),
+                "to": destinations.get(id(s)),
+                "phase": s.phase,
+                "temperature": s.temperature,
+                "pressure": s.pressure,
+                "mass_flow": mass,
+                "molar_flow": molar,
+                "composition": dict(s.components),
+                "basis": s.basis,
+            })
+        return rows
+
+    def print_stream_table(self) -> None:
+        """Print the stream table: T in C, P in bar, flows in kg/s and mol/s, mole or mass fractions."""
+        def num(value, unit, fmt):
+            # .value is always in the base unit; the converted number is original_value.
+            return "-" if value is None else format(value.to(unit).original_value, fmt)
+
+        header = f"{'Stream':<14}{'From':<16}{'To':<16}{'Phase':<8}{'T, C':>9}{'P, bar':>9}{'kg/s':>11}{'mol/s':>11}  Composition"
+        print(f"Flowsheet: {self.name}")
+        print(header)
+        print("-" * len(header))
+        for row in self.stream_table():
+            comp = ", ".join(f"{n} {x:.4f}" for n, x in row["composition"].items())
+            if comp and row["basis"] == "mass":
+                comp += " (mass)"
+            print(
+                f"{row['stream']:<14}{row['from'] or '-':<16}{row['to'] or '-':<16}{row['phase'] or '-':<8}"
+                f"{num(row['temperature'], 'C', '9.2f')}{num(row['pressure'], 'bar', '9.4f')}"
+                f"{num(row['mass_flow'], 'kg/s', '11.5g')}{num(row['molar_flow'], 'mol/s', '11.5g')}  {comp}"
+            )
 
     def summary(self):
         print(f"\nFlowsheet: {self.name}")
