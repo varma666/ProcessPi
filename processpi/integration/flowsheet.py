@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Union
 from ..equipment.base import Equipment
 from ..streams.energy import EnergyStream
 from ..streams.material import MaterialStream
+from .recycle import plan, solve_loop
 
 
 class Flowsheet:
@@ -153,16 +154,57 @@ class Flowsheet:
     # --------------------------
     # Simulation
     # --------------------------
-    def run(self):
-        """Topologically sorted flowsheet solve."""
-        order = self._topological_order()
-        name_to_unit = {u.name: u for u in self.equipment}
+    def run(
+        self,
+        tear_streams: Optional[List[Union[MaterialStream, str]]] = None,
+        method: str = "wegstein",
+        max_iterations: int = 100,
+        tolerance: float = 1e-6,
+        q_min: float = -5.0,
+        q_max: float = 0.0,
+    ):
+        """
+        Topologically sorted flowsheet solve, with recycle loops converged on
+        tear streams (see ``processpi.integration.recycle``).
 
-        for uname in order:
-            unit = name_to_unit[uname]
-            print(f"➡️ Running {unit.name} ({unit.__class__.__name__})")
-            result = unit.simulate()
-            unit.data = result
+        Args:
+            tear_streams: streams (or their names) to tear; by default one is
+                chosen in every loop.
+            method: "wegstein" (default) or "direct" (successive substitution).
+            max_iterations: passes allowed per loop.
+            tolerance: largest relative change of a tear stream's species molar
+                flows (relative to its total), temperature and pressure.
+            q_min, q_max: bounds on Wegstein's q.
+
+        Returns the convergence report, also kept as ``self.convergence``:
+        ``{"converged": bool, "loops": [one report per loop]}``.
+        """
+        if method not in ("wegstein", "direct"):
+            raise ValueError(f"method must be 'wegstein' or 'direct', not {method!r}.")
+        blocks = plan(self.equipment, self.connections, tear_streams)
+        loops = []
+        if not any(kind == "loop" for kind, *_ in blocks):
+            # No recycle: the order flowsheets have always run in.
+            name_to_unit = {u.name: u for u in self.equipment}
+            for uname in self._topological_order():
+                unit = name_to_unit[uname]
+                self._announce(unit)
+                unit.data = unit.simulate()
+        else:
+            for kind, *rest in blocks:
+                if kind == "unit":
+                    self._announce(rest[0])
+                    rest[0].data = rest[0].simulate()
+                else:
+                    order, tears = rest
+                    loops.append(solve_loop(order, tears, max_iterations, tolerance, method,
+                                            q_min, q_max, self._announce))
+        self.convergence = {"converged": all(r["converged"] for r in loops), "loops": loops}
+        return self.convergence
+
+    @staticmethod
+    def _announce(unit):
+        print(f"➡️ Running {unit.name} ({unit.__class__.__name__})")
 
     def solve_sequential(self):
         """Simple sequential solve in registration order."""
