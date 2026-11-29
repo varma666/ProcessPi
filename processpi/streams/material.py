@@ -79,8 +79,17 @@ class MaterialStream:
             # Pull props if available
             self.density = density or getattr(component,"density", None)()
             self.specific_heat = specific_heat or getattr(component,"specific_heat", None)()
-            self.molecular_weights = molecular_weights or {component.name: getattr(component, "molecular_weight", None)}
-            self.components = {component.name: 1.0}
+            mole_fractions = getattr(component, "mole_fractions", None)
+            if callable(mole_fractions):
+                # A Mixture: its species and their molecular weights.
+                self.components = dict(mole_fractions())
+                self.molecular_weights = molecular_weights or {
+                    n: float(component.component_class(n).molecular_weight) for n in self.components
+                }
+                basis = "mole"
+            else:
+                self.molecular_weights = molecular_weights or {component.name: getattr(component, "molecular_weight", None)}
+                self.components = {component.name: 1.0}
         else:
             # --------------------
             # Manual property mode

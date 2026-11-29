@@ -196,3 +196,19 @@ def test_a_component_stream_has_a_molar_flow():
     s = MaterialStream("w", component=Water(), mass_flow=MassFlowRate(1, "kg/s"))
     assert s.molecular_weights == {"Water": Water.molecular_weight}
     assert s.molar_flow().value == pytest.approx(1000 / Water.molecular_weight)
+
+
+def test_a_mixture_stream_lists_its_species():
+    # A stream built from a Mixture listed one species named "Benzene / Toluene"
+    # with fraction 1, so a stream table or a unit reading components lost the
+    # composition.
+    from processpi.components import Mixture, Toluene
+    from processpi.units import MolarFlowRate, Pressure, Temperature
+
+    t, p = Temperature(25, "C"), Pressure(1, "atm")
+    mix = Mixture({Benzene: 0.4, Toluene: 0.6}, temperature=t, pressure=p, phase="liquid")
+    s = MaterialStream("m", component=mix, temperature=t, pressure=p, molar_flow=MolarFlowRate(10, "mol/s"))
+    assert s.components == pytest.approx({"Benzene": 0.4, "Toluene": 0.6})
+    assert s.basis == "mole"
+    assert s.molecular_weights == {"Benzene": Benzene.molecular_weight, "Toluene": Toluene.molecular_weight}
+    assert s.avg_mw() * 1000 == pytest.approx(mix.molecular_weight)
