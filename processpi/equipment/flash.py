@@ -1,0 +1,252 @@
+"""
+FlashDrum: an isothermal two-phase flash at a given temperature and pressure.
+
+    from processpi.components import Benzene, Mixture, Toluene
+    from processpi.equipment import FlashDrum
+    from processpi.streams import MaterialStream
+    from processpi.units import MolarFlowRate, Pressure, Temperature
+
+    feed = MaterialStream(
+        "feed",
+        component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=Temperature(95, "C"),
+                          pressure=Pressure(1, "atm"), phase="liquid"),
+        temperature=Temperature(95, "C"), pressure=Pressure(1, "atm"),
+        molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid",
+    )
+    vapor, liquid = MaterialStream("V"), MaterialStream("L")
+
+    drum = FlashDrum("D1")          # drum T and P default to the feed's
+    drum.connect_inlet("in", feed)
+    drum.connect_outlet("vapor", vapor)
+    drum.connect_outlet("liquid", liquid)
+    drum.simulate()                 # vapour fraction, x, y, duty
+
+Equilibrium is Raoult's law, K_i = Psat_i(T) / P, the ideal model the
+distillation column uses (``IdealVLE``, ``Mixture``). A component above its
+critical temperature has no vapour pressure and goes to the vapour.
+
+The vapour fraction V/F solves the Rachford-Rice equation, Perry's Chemical
+Engineers' Handbook, 8th ed., Eqs. (13-12) to (13-14), p. 13-15:
+
+    sum_i z_i (K_i - 1) / (1 + (V/F)(K_i - 1)) = 0
+    x_i = z_i / (1 + (V/F)(K_i - 1)),   y_i = K_i x_i
+
+A feed below its bubble point at the drum's T and P leaves as liquid only
+(V/F = 0), one above its dew point as vapour only (V/F = 1); the other outlet
+then carries zero flow with the feed's composition.
+
+The duty is the heat added to reach the drum's state from the feed's (Perry's
+"required heat duty ... from an energy balance", p. 13-16), negative when heat
+is removed. Ideal mixing and pressure-independent enthalpies are assumed, as
+in ``Mixer``: each species is heated or cooled in its feed phase to the drum
+temperature, by its own heat capacity, and the moles that change phase take up
+or give off their heat of vaporisation at the drum temperature.
+"""
+
+import warnings
+from math import inf, isfinite
+from typing import Dict, Mapping, Optional
+
+from ..units import MassFlowRate, MolarFlowRate, Pressure, Temperature
+from .base import Equipment
+from .mixing import _SIMPSON_INTERVALS, _mass_flow_kg_s, _phase_name, _species, _state, _write_state
+
+
+def k_value(cls: type, t_k: float, p_pa: float) -> float:
+    """Raoult's-law K = Psat(T) / P; infinite at or above the critical temperature."""
+    if t_k >= cls._critical_temperature.to("K").value:
+        return inf
+    psat = cls(temperature=Temperature(t_k, "K"), pressure=Pressure(p_pa, "Pa")).vapor_pressure().to("Pa").value
+    if not (isfinite(psat) and psat >= 0):
+        raise ValueError(f"{cls.name}: vapour pressure at {t_k:.2f} K is {psat!r} Pa.")
+    return psat / p_pa
+
+
+def rachford_rice(z: Mapping, k: Mapping) -> float:
+    """
+    Molar vapour fraction V/F of feed z with K values k (same keys), from
+    Perry's 8th ed. Eq. (13-14). Returns 0 for a feed at or below its bubble
+    point and 1 for one at or above its dew point. An infinite K (a
+    supercritical component) contributes z_i / (V/F).
+    """
+    def f(psi: float) -> float:
+        total = 0.0
+        for i, zi in z.items():
+            if k[i] == inf:
+                total += zi / psi
+            else:
+                total += zi * (k[i] - 1.0) / (1.0 + psi * (k[i] - 1.0))
+        return total
+
+    if all(k[i] != inf for i in z) and f(0.0) <= 0.0:
+        return 0.0
+    if f(1.0) >= 0.0:
+        return 1.0
+    # f falls steadily from + at 0 to - at 1 (its poles lie outside [0, 1]).
+    lo, hi = 0.0, 1.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if f(mid) > 0.0:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-15:
+            break
+    return 0.5 * (lo + hi)
+
+
+def split_moles(n: Mapping, k: Mapping, psi: float):
+    """Species mol/s in (vapour, liquid) for species flows n, K values k and vapour fraction psi."""
+    vapor, liquid = {}, {}
+    for i, ni in n.items():
+        if psi <= 0.0:
+            v = 0.0
+        elif psi >= 1.0 or k[i] == inf:
+            v = ni
+        else:
+            v = ni * psi * k[i] / (1.0 + psi * (k[i] - 1.0))
+        vapor[i] = v
+        liquid[i] = ni - v
+    return vapor, liquid
+
+
+def _molar_cp(cls: type, t_k: float, pressure: Pressure, phase: str) -> float:
+    """Pure-component heat capacity, J/mol-K, in the given phase."""
+    cp = cls(temperature=Temperature(t_k, "K"), pressure=pressure, phase=phase).specific_heat().to("J/kgK").value
+    return cp * float(cls.molecular_weight) / 1000.0
+
+
+def _sensible_heat(cls: type, t_from: float, t_to: float, pressure: Pressure, phase: str) -> float:
+    """integral(cp dT) from t_from to t_to, J/mol, composite Simpson as in Mixer."""
+    if t_to == t_from:
+        return 0.0
+    h = (t_to - t_from) / _SIMPSON_INTERVALS
+    s = 0.0
+    for j in range(_SIMPSON_INTERVALS + 1):
+        w = 1 if j in (0, _SIMPSON_INTERVALS) else (4 if j % 2 else 2)
+        s += w * _molar_cp(cls, t_from + j * h, pressure, phase)
+    return s * h / 3.0
+
+
+def _latent_heat(cls: type, t_k: float) -> float:
+    """Heat of vaporisation, J/mol, at t_k."""
+    dh = cls(temperature=Temperature(t_k, "K")).enthalpy().to("J/kg").value
+    if not (isfinite(dh) and dh > 0):
+        raise ValueError(f"{cls.name}: heat of vaporisation at {t_k:.2f} K is {dh!r} J/kg.")
+    return dh * float(cls.molecular_weight) / 1000.0
+
+
+class FlashDrum(Equipment):
+    """
+    Isothermal flash: splits a feed into equilibrium vapour and liquid at the
+    drum's temperature and pressure (Raoult's law, Rachford-Rice).
+
+    Args:
+        name: unit name.
+        temperature: drum temperature. Default: the feed temperature.
+        pressure: drum pressure. Default: the feed pressure.
+
+    Ports: one inlet, ``in``, and two outlets, ``vapor`` and ``liquid``.
+    The feed needs a component (a pure component or a ``Mixture``), a
+    temperature, a pressure and a flow.
+    """
+
+    def __init__(self, name: str, temperature: Optional[Temperature] = None,
+                 pressure: Optional[Pressure] = None):
+        super().__init__(name, inlet_names=["in"], outlet_names=["vapor", "liquid"])
+        self.temperature = temperature
+        self.pressure = pressure
+        self.data: Dict = {}
+
+    def simulate(self) -> Dict:
+        feed = self.inlets["in"]
+        if feed is None:
+            raise ValueError(f"{self.name}: inlet port 'in' is not connected.")
+        for port in ("vapor", "liquid"):
+            if self.outlets[port] is None:
+                raise ValueError(f"{self.name}: outlet port '{port}' is not connected.")
+        z = _species(feed, self.name)
+        if feed.temperature is None or feed.pressure is None:
+            raise ValueError(f"{self.name}: stream '{feed.name}' needs a temperature and a pressure.")
+
+        t_drum = (self.temperature or feed.temperature).to("K").value
+        p_drum = self.pressure or feed.pressure
+        p_pa = p_drum.to("Pa").value
+        if not (isfinite(p_pa) and p_pa > 0):
+            raise ValueError(f"{self.name}: drum pressure must be positive, not {p_pa!r} Pa.")
+
+        mw_feed = float(feed.component.molecular_weight)
+        mass = _mass_flow_kg_s(feed, mw_feed, self.name)
+        if not isfinite(mass) or mass < 0:
+            raise ValueError(f"{self.name}: stream '{feed.name}' has mass flow {mass} kg/s.")
+        n_total = mass * 1000.0 / mw_feed
+        n = {cls: n_total * x for cls, x in z.items()}
+
+        k = {cls: k_value(cls, t_drum, p_pa) for cls in z}
+        psi = rachford_rice(z, k)
+        vapor, liquid = split_moles(n, k, psi)
+        n_v, n_l = sum(vapor.values()), sum(liquid.values())
+
+        temperature = Temperature(t_drum, "K")
+        flows = {}
+        for port, moles, n_phase, phase in (("vapor", vapor, n_v, "gas"), ("liquid", liquid, n_l, "liquid")):
+            if n_phase > 0:
+                fractions = {cls: m / n_phase for cls, m in moles.items() if m > 0}
+            else:
+                fractions = dict(z)
+            component = _state(fractions, temperature, p_drum, phase)
+            m_phase = sum(moles[cls] * float(cls.molecular_weight) for cls in moles) / 1000.0
+            _write_state(self.outlets[port], component, temperature, p_drum, phase, m_phase)
+            flows[port] = m_phase
+
+        duty = self._duty(feed, z, n, vapor, t_drum, p_drum)
+
+        self.data = {
+            "temperature": temperature,
+            "pressure": p_drum,
+            "vapor_fraction": n_v / n_total if n_total > 0 else psi,
+            "vapor_flow": MassFlowRate(flows["vapor"], "kg/s"),
+            "liquid_flow": MassFlowRate(flows["liquid"], "kg/s"),
+            "vapor_molar_flow": MolarFlowRate(n_v, "mol/s"),
+            "liquid_molar_flow": MolarFlowRate(n_l, "mol/s"),
+            "vapor_composition": dict(self.outlets["vapor"].components),
+            "liquid_composition": dict(self.outlets["liquid"].components),
+            "k_values": {cls.name: kv for cls, kv in k.items()},
+            "duty_w": duty,
+        }
+        return self.data
+
+    def _feed_vapor(self, feed, z, n) -> Dict[type, float]:
+        """Species mol/s in the feed's vapour, from its phase (flashed at its own state if two-phase)."""
+        phase = _phase_name(feed.phase or feed.component.phase())
+        if phase == "liquid":
+            return {cls: 0.0 for cls in n}
+        if phase == "gas":
+            return dict(n)
+        t_feed = feed.temperature.to("K").value
+        p_feed = feed.pressure.to("Pa").value
+        k_feed = {cls: k_value(cls, t_feed, p_feed) for cls in z}
+        vapor, _ = split_moles(n, k_feed, rachford_rice(z, k_feed))
+        return vapor
+
+    def _duty(self, feed, z, n, vapor_out, t_drum: float, p_drum: Pressure) -> Optional[float]:
+        """Heat added, W (J/s): sensible heat in the feed phase to t_drum, then latent heat at t_drum."""
+        try:
+            vapor_in = self._feed_vapor(feed, z, n)
+            t_feed = feed.temperature.to("K").value
+            duty = 0.0
+            scale = sum(n.values())
+            for cls, ni in n.items():
+                v_in = vapor_in[cls]
+                l_in = ni - v_in
+                if l_in > 0:
+                    duty += l_in * _sensible_heat(cls, t_feed, t_drum, feed.pressure, "liquid")
+                if v_in > 0:
+                    duty += v_in * _sensible_heat(cls, t_feed, t_drum, feed.pressure, "gas")
+                change = vapor_out[cls] - v_in
+                if abs(change) > 1e-12 * scale:
+                    duty += change * _latent_heat(cls, t_drum)
+            return duty
+        except (ValueError, OverflowError, ZeroDivisionError) as exc:
+            warnings.warn(f"{self.name}: the duty cannot be evaluated ({exc}); it is left as None.", stacklevel=3)
+            return None
