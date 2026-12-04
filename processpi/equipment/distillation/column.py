@@ -736,6 +736,70 @@ class DistillationColumn(Equipment):
         })
         return check
 
+    def duty_check(self, condenser: Any = None, reboiler: Any = None) -> Dict[str, Any]:
+        """
+        Compare the column's condenser and reboiler duties with those of the
+        units that do the work in the flowsheet.
+
+        Each argument is the heat that unit moves, given as a HeatFlow, a
+        number in W, or the dict its ``simulate()`` returned: an exchanger's
+        ``Q``, or a flash drum's ``duty_w`` (signed: heat removed in a
+        condenser, heat added in a reboiler). The column's duties are latent
+        heats only, so the sensible heat a unit adds (a subcooled reflux, the
+        draw heated to the reboiler temperature) shows up as the difference.
+
+        Returns, and adds to the results and the summary, one entry per end
+        given: the column's duty and the unit's (HeatFlow), their difference
+        in W and the relative error (unit - column) / column. A unit that
+        moves heat the wrong way (a condenser adding heat) is refused. A later
+        design() or simulate() clears the check.
+        """
+        if condenser is None and reboiler is None:
+            raise ValueError(f"{self.name}: duty_check() needs a condenser or a reboiler duty.")
+        data = self.results().data
+        checks: Dict[str, Any] = {}
+        for end, given, removes_heat in (("condenser", condenser, True), ("reboiler", reboiler, False)):
+            if given is None:
+                continue
+            column_w = data.get(f"{end}_duty")
+            if column_w is None:
+                raise ValueError(f"{self.name}: the column has no {end} duty (it needs `components`).")
+            column_w = column_w.to("W").value
+            unit_w = self._duty_w(given, end, removes_heat)
+            if unit_w < 0.0:
+                action = "adds" if removes_heat else "removes"
+                raise ValueError(f"{self.name}: the {end} unit {action} heat ({unit_w:.6g} W); "
+                                 f"check its sign or the unit passed.")
+            checks[end] = {
+                "column_duty": HeatFlow(column_w, "W"),
+                "unit_duty": HeatFlow(unit_w, "W"),
+                "difference_w": unit_w - column_w,
+                "error": (unit_w - column_w) / column_w,
+            }
+        data["duty_check"] = checks
+        return checks
+
+    def _duty_w(self, given: Any, end: str, removes_heat: bool) -> float:
+        """A unit's duty in W, from a HeatFlow, a number or a simulate() result."""
+        if isinstance(given, dict):
+            if "Q" in given:
+                given = given["Q"]
+            elif "duty_w" in given:
+                # A flash drum's duty is the heat added: negative when it condenses.
+                return -float(given["duty_w"]) if removes_heat else float(given["duty_w"])
+            else:
+                raise ValueError(f"{self.name}: the {end} result has neither 'Q' nor 'duty_w'.")
+        if hasattr(given, "to"):
+            return float(given.to("W").value)
+        try:
+            value = float(given)
+        except (TypeError, ValueError):
+            raise ValueError(f"{self.name}: {end} duty must be a HeatFlow, a number in W or a simulate() result, "
+                             f"not {type(given).__name__}.") from None
+        if not math.isfinite(value):
+            raise ValueError(f"{self.name}: {end} duty must be finite, not {value!r}.")
+        return value
+
     @staticmethod
     def _write_product(stream: MaterialStream, x: Dict[str, float], flow: MolarFlowRate,
                        pressure: Pressure, temperature: Optional[Temperature], vle: Optional[IdealVLE],

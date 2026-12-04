@@ -179,6 +179,13 @@ summary lists them. A return port with nothing on it yet, as on the first pass
 of a recycle loop, is reported as not returned. External ends need
 `components`.
 
+`duty_check(condenser=..., reboiler=...)` compares the column's duties with
+the units that do the work. Give each the heat the unit moves: a `HeatFlow`, a
+number in W, or the dict its `simulate()` returned (an exchanger's `Q`, a
+flash drum's `duty_w`). It returns the two duties, their difference in W and
+the relative error, and adds them to the summary; a unit that moves heat the
+wrong way, such as a condenser that adds heat, is refused.
+
 Here the partial reboiler is a flash drum at the reboiler temperature, and its
 duty includes the sensible heat of the draw, which the column's own
 latent-heat estimate leaves out:
@@ -214,9 +221,10 @@ drum.connect_outlet("liquid", bottoms)
 flash = drum.simulate()
 
 check = column.simulate()["boilup_check"]   # the boil-up is back: compare it
+duty = column.duty_check(reboiler=flash)["reboiler"]
 print(f"V/F in the reboiler : {flash['vapor_fraction']:.4f}")
-print(f"Reboiler duty       : {flash['duty_w'] / 1000:.1f} kW (column estimate "
-      f"{column.results()['reboiler_duty'].to('kW').original_value:.1f} kW)")
+print(f"Reboiler duty       : {duty['unit_duty'].to('kW').original_value:.1f} kW, column estimate "
+      f"{duty['column_duty'].to('kW').original_value:.1f} kW ({duty['error'] * 100:+.2f} %)")
 print(f"Bottoms             : {bottoms.molar_flow().to('kmol/h').original_value:.3f} kmol/h, "
       f"x(Benzene) = {bottoms.components['Benzene']:.5f}")
 print(f"Boil-up flow error  : {check['flow_error'] * 100:+.3f} %")
@@ -224,7 +232,7 @@ print(f"Boil-up flow error  : {check['flow_error'] * 100:+.3f} %")
 
 ``` text
 V/F in the reboiler : 0.6694
-Reboiler duty       : 1128.0 kW (column estimate 1124.5 kW)
+Reboiler duty       : 1128.0 kW, column estimate 1124.5 kW (+0.32 %)
 Bottoms             : 59.989 kmol/h, x(Benzene) = 0.02000
 Boil-up flow error  : +0.009 %
 ```

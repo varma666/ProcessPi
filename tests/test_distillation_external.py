@@ -18,7 +18,7 @@ from processpi.equipment.distillation import DistillationColumn
 from processpi.equipment.flash import FlashDrum
 from processpi.equipment.mixing import Splitter
 from processpi.streams import MaterialStream
-from processpi.units import MolarFlowRate, Pressure, Temperature
+from processpi.units import HeatFlow, MolarFlowRate, Pressure, Temperature
 
 SPEC = dict(
     components=[Benzene(), Toluene()], light_key="Benzene", heavy_key="Toluene",
@@ -193,6 +193,88 @@ def test_unconnected_overhead_is_refused():
     col.connect_outlet("bottoms", MaterialStream("B"))
     with pytest.raises(ValueError, match="outlet port 'overhead' is not connected"):
         col.simulate()
+
+
+def _flash_units(col, s):
+    """A total condenser and a partial reboiler as flash drums at the column's temperatures."""
+    ext = col.results().data["external"]
+    cond = FlashDrum("E-101", temperature=ext["reflux"]["temperature"])
+    cond.connect_inlet("in", s["overhead"])
+    cond.connect_outlet("vapor", MaterialStream("vent"))
+    cond.connect_outlet("liquid", MaterialStream("condensate"))
+    reb = FlashDrum("E-102", temperature=ext["boilup"]["temperature"])
+    reb.connect_inlet("in", s["reboiler_draw"])
+    reb.connect_outlet("vapor", s["boilup"])
+    reb.connect_outlet("liquid", MaterialStream("B"))
+    return cond.simulate(), reb.simulate()
+
+
+def test_duty_check_against_flash_drum_condenser_and_reboiler():
+    col, s = _external()
+    col.simulate()
+    cond, reb = _flash_units(col, s)
+    assert cond["duty_w"] < 0.0 < reb["duty_w"]
+    d = col.results().data
+    checks = col.duty_check(condenser=cond, reboiler=reb)
+    assert d["duty_check"] is checks
+    for end, unit_w in (("condenser", -cond["duty_w"]), ("reboiler", reb["duty_w"])):
+        c = checks[end]
+        column_w = d[f"{end}_duty"].to("W").value
+        assert c["unit_duty"].to("W").value == pytest.approx(unit_w, rel=1e-12)
+        assert c["column_duty"].to("W").value == pytest.approx(column_w, rel=1e-12)
+        assert c["difference_w"] == pytest.approx(unit_w - column_w, rel=1e-12)
+        assert c["error"] == pytest.approx((unit_w - column_w) / column_w, rel=1e-12)
+        # The units add sensible heat the column's latent-only duties leave
+        # out (the vapour cooled from its dew point, the draw heated to the
+        # reboiler temperature): a little more, well under 1 %.
+        assert 0.0 < c["error"] < 0.01
+    summary = col.summary()
+    assert "Duty check (flowsheet units)" in summary
+    assert f"unit {-cond['duty_w'] / 1000:.1f} kW, column {d['condenser_duty'].to('kW').original_value:.1f} kW" in summary
+    assert f"({checks['reboiler']['error'] * 100:+.2f} %)" in summary
+
+
+def test_duty_check_accepts_a_heat_flow_a_number_or_an_exchanger_result():
+    col, _ = _external()
+    col.simulate()
+    q = col.results().data["condenser_duty"].to("W").value * 1.05
+    for given in (HeatFlow(q / 1000.0, "kW"), q, {"Q": HeatFlow(q, "W")}):
+        check = col.duty_check(condenser=given)["condenser"]
+        assert check["unit_duty"].to("W").value == pytest.approx(q, rel=1e-12)
+        assert check["error"] == pytest.approx(0.05, rel=1e-9)
+    assert set(col.results().data["duty_check"]) == {"condenser"}
+
+
+def test_duty_check_is_cleared_by_the_next_run():
+    col, _ = _external()
+    col.simulate()
+    col.duty_check(reboiler=1.0e6)
+    assert "Duty check" in col.summary()
+    col.simulate()
+    assert "duty_check" not in col.results().data
+    assert "Duty check" not in col.summary()
+
+
+def test_duty_check_refusals():
+    col, s = _external()
+    with pytest.raises(RuntimeError, match="Run the column first"):
+        col.duty_check(condenser=1.0e6)
+    col.simulate()
+    cond, reb = _flash_units(col, s)
+    with pytest.raises(ValueError, match="needs a condenser or a reboiler duty"):
+        col.duty_check()
+    # The condenser's result given as the reboiler: that unit removes heat.
+    with pytest.raises(ValueError, match="the reboiler unit removes heat"):
+        col.duty_check(reboiler=cond)
+    with pytest.raises(ValueError, match="the condenser unit adds heat"):
+        col.duty_check(condenser=reb)
+    with pytest.raises(ValueError, match="neither 'Q' nor 'duty_w'"):
+        col.duty_check(condenser={"duty": 1.0})
+    with pytest.raises(ValueError, match="must be a HeatFlow, a number in W or a simulate\\(\\) result, not str"):
+        col.duty_check(reboiler="1 MW")
+    with pytest.raises(ValueError, match="must be finite"):
+        col.duty_check(reboiler=float("nan"))
+    assert "duty_check" not in col.results().data
 
 
 def test_distillation_docs_example_output():

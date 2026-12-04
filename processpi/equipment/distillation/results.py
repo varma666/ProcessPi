@@ -117,6 +117,12 @@ class DistillationResults:
             if "overhead" in self._ports(d):
                 lines.append(f"Reflux split L/V    : {ext['reflux_split']:.4f}")
 
+        if d.get("duty_check"):
+            section("Duty check (flowsheet units)")
+            for end, check in d["duty_check"].items():
+                lines.append(f"{end.capitalize() + ' duty':<20}: unit {fmt(check['unit_duty'], 'kW', 1)}, "
+                             f"column {fmt(check['column_duty'], 'kW', 1)} ({check['error'] * 100:+.2f} %)")
+
         if "hydraulics" in d:
             section("Column sizing (tray column)")
             for name, h in d["hydraulics"].items():
