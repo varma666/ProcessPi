@@ -129,6 +129,7 @@ nav:
       - Flowsheets:
           - Flash Drum with Liquid Recycle: examples/integration/flash_liquid_recycle.md
           - Feed Preheater in a Recycle Loop: examples/integration/feed_preheater_recycle.md
+          - Benzene-Toluene Column with Condenser and Reboiler: examples/integration/btx_column_flowsheet.md
           
           
 
