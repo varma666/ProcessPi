@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 from processpi.calculations.heat_transfer import HeatExchangerArea, LMTD, OverallHeatTransferCoefficient
 from processpi.calculations.heat_transfer.hx_kern import LatentDuty, SensibleDuty
 from processpi.equipment.base import Equipment
-from processpi.equipment.heatexchangers.phase_change import phase_change_target, simulate_phase_change
+from processpi.equipment.heatexchangers.phase_change import phase_change_targets, simulate_phase_change
 from processpi.streams.material import MaterialStream
 from processpi.units.temperature import Temperature
 
@@ -1256,11 +1256,11 @@ class HeatExchanger(HeatExchangerBaseMixin, Equipment):
         When one side condenses or boils (``hot_out_vapor_fraction``,
         ``cold_out_vapor_fraction``, ``hot_out_phase``/``cold_out_phase``, or
         a total ``CondenserHX``), its outlet is set by that vapour fraction and
-        the other side's outlet temperature or flow is solved: see
-        ``processpi.equipment.heatexchangers.phase_change``.
+        the one quantity left open (a flow, or the other side's outlet
+        temperature) is solved: see ``processpi.equipment.heatexchangers.phase_change``.
         """
-        target = phase_change_target(self)
-        if target is not None:
+        targets = phase_change_targets(self)
+        if targets:
             # Check every port before writing either outlet, so a failed solve leaves no half-updated streams.
             for port in ("hot_in", "cold_in"):
                 if self.inlets[port] is None:
@@ -1268,7 +1268,7 @@ class HeatExchanger(HeatExchangerBaseMixin, Equipment):
             for port in ("hot_out", "cold_out"):
                 if self.outlets[port] is None:
                     raise ValueError(f"{self.name}: outlet port '{port}' is not connected.")
-            return simulate_phase_change(self, *target)
+            return simulate_phase_change(self, targets)
         if self.specs.get("latent_heat") is not None:
             raise ValueError(
                 f"{self.name}: simulate() takes the heat of vaporisation from the streams; give "

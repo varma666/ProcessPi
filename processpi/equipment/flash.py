@@ -52,9 +52,17 @@ from .base import Equipment
 from .mixing import _SIMPSON_INTERVALS, _mass_flow_kg_s, _phase_name, _species, _state, _write_state
 
 
+def critical_temperature_k(cls: type) -> float:
+    """Critical temperature in K. ``Steam`` sets it per instance (from CoolProp), the others on the class."""
+    tc = getattr(cls, "_critical_temperature", None)
+    if tc is None:
+        tc = cls()._critical_temperature
+    return tc.to("K").value
+
+
 def k_value(cls: type, t_k: float, p_pa: float) -> float:
     """Raoult's-law K = Psat(T) / P; infinite at or above the critical temperature."""
-    if t_k >= cls._critical_temperature.to("K").value:
+    if t_k >= critical_temperature_k(cls):
         return inf
     psat = cls(temperature=Temperature(t_k, "K"), pressure=Pressure(p_pa, "Pa")).vapor_pressure().to("Pa").value
     if not (isfinite(psat) and psat >= 0):
@@ -164,9 +172,21 @@ def temperature_at_vapor_fraction(z: Mapping, p_pa: float, psi: float) -> float:
                 total += zi * (kv - 1.0) / denominator
         return total
 
-    tc = [cls._critical_temperature.to("K").value for cls in z]
-    lo, hi = 0.25 * min(tc), max(tc)
-    if g(lo) > 0.0:
+    tc = [critical_temperature_k(cls) for cls in z]
+    hi = max(tc)
+    # The lower end of the search: the first of these fractions of the lowest
+    # Tc where every vapour pressure can be evaluated (CoolProp's water, for
+    # Steam, stops at the triple point, 0.42 Tc).
+    for share in (0.25, 0.3, 0.35, 0.4, 0.45, 0.5):
+        lo = share * min(tc)
+        try:
+            g_lo = g(lo)
+        except ValueError:
+            continue
+        break
+    else:
+        raise ValueError(f"the vapour pressures cannot be evaluated at or below {lo:.1f} K.")
+    if g_lo > 0.0:
         raise ValueError(f"the stream boils below {lo:.1f} K at {p_pa:.6g} Pa, outside the vapour-pressure correlations.")
     if g(hi) < 0.0:
         raise ValueError(f"{p_pa:.6g} Pa is above the critical pressures; the stream cannot reach vapour fraction {psi}.")
@@ -180,7 +200,7 @@ def temperature_at_vapor_fraction(z: Mapping, p_pa: float, psi: float) -> float:
             break
     t_k = 0.5 * (lo + hi)
     if psi == 0.0:
-        light = [cls.name for cls in z if t_k >= cls._critical_temperature.to("K").value - 1e-6]
+        light = [cls.name for cls in z if t_k >= critical_temperature_k(cls) - 1e-6]
         if light:
             raise ValueError(
                 f"{', '.join(light)} is above its critical temperature at the bubble point, "
