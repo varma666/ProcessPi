@@ -389,3 +389,21 @@ def test_sensible_service_is_unchanged():
     result = hx.simulate()
     assert result["Q"].to("W").value == pytest.approx(252000.0)
     assert hx.cold_out.temperature.to("K").value == pytest.approx(321.0)
+
+
+def test_heat_exchanger_docs_example_output():
+    # docs/user-guide/equipment/heat_exchangers/overview.md, "Flowsheet simulation".
+    import contextlib
+    import io
+    import pathlib
+    import re
+
+    page = pathlib.Path(__file__).resolve().parents[1] / "docs/user-guide/equipment/heat_exchangers/overview.md"
+    text = page.read_text(encoding="utf-8")
+    section = text.split("# Flowsheet simulation: condensing and boiling", 1)[1]
+    code = re.search(r"``` python\n(.*?)```", section, re.S).group(1)
+    shown = re.search(r"``` text\n(.*?)```", section, re.S).group(1)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(code, str(page), "exec"), {})
+    assert out.getvalue() == shown
