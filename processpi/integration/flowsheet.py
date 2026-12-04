@@ -280,19 +280,36 @@ class Flowsheet:
             # .value is always in the base unit; the converted number is original_value.
             return "-" if value is None else format(value.to(unit).original_value, fmt)
 
-        header = f"{'Stream':<14}{'From':<16}{'To':<16}{'Phase':<8}{'T, C':>9}{'P, bar':>9}{'kg/s':>11}{'mol/s':>11}  Composition"
-        print(f"Flowsheet: {self.name}")
-        print(header)
-        print("-" * len(header))
+        titles = ["Stream", "From", "To", "Phase", "T, C", "P, bar", "kg/s", "mol/s"]
+        widths = [14, 16, 16, 8, 9, 9, 11, 11]  # the minimum width of each column
+        text_columns = 4                         # left-aligned; the numbers are right-aligned
+        rows = []
         for row in self.stream_table():
             comp = ", ".join(f"{n} {x:.4f}" for n, x in row["composition"].items())
             if comp and row["basis"] == "mass":
                 comp += " (mass)"
-            print(
-                f"{row['stream']:<14}{row['from'] or '-':<16}{row['to'] or '-':<16}{row['phase'] or '-':<8}"
-                f"{num(row['temperature'], 'C', '9.2f')}{num(row['pressure'], 'bar', '9.4f')}"
-                f"{num(row['mass_flow'], 'kg/s', '11.5g')}{num(row['molar_flow'], 'mol/s', '11.5g')}  {comp}"
+            rows.append((
+                [row["stream"], row["from"] or "-", row["to"] or "-", row["phase"] or "-",
+                 num(row["temperature"], "C", ".2f"), num(row["pressure"], "bar", ".4f"),
+                 num(row["mass_flow"], "kg/s", ".5g"), num(row["molar_flow"], "mol/s", ".5g")],
+                comp,
+            ))
+        # A long name or number widens its column, so neighbours never run together.
+        for cells, _ in rows:
+            for i, cell in enumerate(cells):
+                widths[i] = max(widths[i], len(cell) + (2 if i < text_columns else 1))
+
+        def line(cells):
+            return "".join(
+                cell.ljust(widths[i]) if i < text_columns else cell.rjust(widths[i]) for i, cell in enumerate(cells)
             )
+
+        header = line(titles) + "  Composition"
+        print(f"Flowsheet: {self.name}")
+        print(header)
+        print("-" * len(header))
+        for cells, comp in rows:
+            print(f"{line(cells)}  {comp}")
 
     def summary(self):
         print(f"\nFlowsheet: {self.name}")

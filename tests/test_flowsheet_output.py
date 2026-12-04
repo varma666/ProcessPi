@@ -96,3 +96,29 @@ def test_the_printed_table_uses_c_bar_kg_s_and_mol_s(capsys):
     assert float(fields[5]) == pytest.approx(2.0)         # bar, not Pa
     assert float(fields[6]) == pytest.approx(1.0, rel=1e-4)
     assert purge.endswith("Water 1.0000")
+
+
+def test_stream_table_columns_stay_apart_for_long_names_and_missing_values(capsys):
+    # A long "unit:port" widened past its column, and a missing value ("-")
+    # was printed unpadded: "T-101:reboiler_drawE-102:cold_in", "1.0132-".
+    # Printed before run(), so the streams have no flow yet.
+    feed = MaterialStream("a feed stream with a long name", component=Water(), temperature=Temperature(25, "C"),
+                          pressure=Pressure(2, "bar"))
+    sp = Splitter("S-101", {"to_the_reboiler_draw_port": 0.5, "other": 0.5})
+    nxt = Splitter("S-102", [0.5, 0.5])
+    fs = Flowsheet("long")
+    fs.connect(feed, sp, "in")
+    fs.connect(MaterialStream("x"), sp, "to_the_reboiler_draw_port", nxt, "in")
+    fs.print_stream_table()
+    lines = capsys.readouterr().out.splitlines()
+    header = lines[1]
+    starts = [header.index(t) for t in ("From", "To ", "Phase")]
+    row = next(line for line in lines if line.startswith("x "))
+    assert row[starts[0]:].split()[:2] == ["S-101:to_the_reboiler_draw_port", "S-102:in"]
+    assert row[starts[1]:].startswith("S-102:in")
+    feed_row = next(line for line in lines if line.startswith("a feed stream with a long name"))
+    fields = feed_row[starts[0]:].split()
+    assert fields[:3] == ["-", "S-101:in", "-"]    # from, to, phase
+    assert float(fields[3]) == pytest.approx(25.0)  # T
+    assert float(fields[4]) == pytest.approx(2.0)   # P
+    assert fields[5:7] == ["-", "-"]                # kg/s and mol/s, each on its own
