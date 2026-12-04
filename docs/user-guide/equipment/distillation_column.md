@@ -127,6 +127,8 @@ These are the keyword arguments of `fit()` (and of `DistillationColumn`).
 | `downcomer_area_fraction` | Default 0.12. |
 | `surface_tension` | N/m; default 0.020, the reference value of Fair's correlation. |
 | `flooding_k_factor` | Tray-geometry factor on the flooding velocity; default 1.0. |
+| `condenser` | `"internal"` (default) or `"external"`: see [External condenser and reboiler](#external-condenser-and-reboiler). |
+| `reboiler` | `"internal"` (default) or `"external"`. |
 
 ## In a flowsheet
 
@@ -154,6 +156,83 @@ column.connect_outlet("distillate", distillate)
 column.connect_outlet("bottoms", bottoms)
 fs.run()
 ```
+
+### External condenser and reboiler
+
+By default the total condenser and the partial reboiler are part of the
+column. With `condenser="external"` or `reboiler="external"` they become units
+of the flowsheet, the way a column is drawn in Aspen Plus:
+
+| End | Out of the column | Back into the column | Units in between |
+|-----|-------------------|----------------------|------------------|
+| top | `overhead`: V = (R + 1) D, distillate composition, saturated vapour at its dew point | `reflux`: L = R D | a `CondenserHX` and a `Splitter` (reflux / distillate) |
+| bottom | `reboiler_draw`: L', the liquid leaving the bottom tray, saturated | `boilup`: V' | a `ReboilerHX` and a `FlashDrum`, or a `FlashDrum` alone (boil-up / bottoms) |
+
+The column keeps its own design: the reflux ratio still comes from
+`reflux_ratio` or `reflux_ratio_factor`, with constant molar overflow. The
+draw composition follows from the reboiler balance L' x<sub>N</sub> = V' y<sub>B</sub> + B x<sub>B</sub>,
+so flashing it at the reboiler temperature gives V'/L' vapour, the boil-up and
+the bottoms back. The reflux and boil-up that come back are compared with the
+design, not used to change it: `simulate()` returns `reflux_check` and
+`boilup_check` (flow error and the largest mole-fraction difference), and the
+summary lists them. A return port with nothing on it yet, as on the first pass
+of a recycle loop, is reported as not returned. External ends need
+`components`.
+
+Here the partial reboiler is a flash drum at the reboiler temperature, and its
+duty includes the sensible heat of the draw, which the column's own
+latent-heat estimate leaves out:
+
+```python
+from processpi.components import Benzene, Toluene
+from processpi.equipment import DistillationColumn, FlashDrum
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+feed = MaterialStream(
+    "Feed", composition={"Benzene": 0.4, "Toluene": 0.6}, molar_flow=MolarFlowRate(100, "kmol/h"),
+    temperature=Temperature(95, "C"), pressure=Pressure(1.01325, "bar"),
+)
+column = DistillationColumn(
+    "T-101", feed=feed, components=[Benzene(), Toluene()],
+    light_key="Benzene", heavy_key="Toluene",
+    distillate_lk_fraction=0.97, bottoms_lk_fraction=0.02,
+    reboiler="external",
+)
+distillate, draw, boilup, bottoms = (MaterialStream(n) for n in ("Distillate", "Draw", "Boil-up", "Bottoms"))
+column.connect_outlet("distillate", distillate)
+column.connect_outlet("reboiler_draw", draw)
+column.connect_inlet("boilup", boilup)
+column.simulate()
+
+# The partial reboiler: a flash of the draw at the reboiler temperature.
+reboiler_t = column.results()["external"]["boilup"]["temperature"]
+drum = FlashDrum("E-102", temperature=reboiler_t)
+drum.connect_inlet("in", draw)
+drum.connect_outlet("vapor", boilup)
+drum.connect_outlet("liquid", bottoms)
+flash = drum.simulate()
+
+check = column.simulate()["boilup_check"]   # the boil-up is back: compare it
+print(f"V/F in the reboiler : {flash['vapor_fraction']:.4f}")
+print(f"Reboiler duty       : {flash['duty_w'] / 1000:.1f} kW (column estimate "
+      f"{column.results()['reboiler_duty'].to('kW').original_value:.1f} kW)")
+print(f"Bottoms             : {bottoms.molar_flow().to('kmol/h').original_value:.3f} kmol/h, "
+      f"x(Benzene) = {bottoms.components['Benzene']:.5f}")
+print(f"Boil-up flow error  : {check['flow_error'] * 100:+.3f} %")
+```
+
+``` text
+V/F in the reboiler : 0.6694
+Reboiler duty       : 1128.0 kW (column estimate 1124.5 kW)
+Bottoms             : 59.989 kmol/h, x(Benzene) = 0.02000
+Boil-up flow error  : +0.009 %
+```
+
+The bottoms come back to 1 part in 5000 rather than exactly because every
+temperature is held to 0.1 mK, so the column's bubble point satisfies
+&Sigma; K x = 1 to about 10<sup>-6</sup>; near the toluene end K is close to 1 and
+the flash magnifies that.
 
 ## Methods and sources
 

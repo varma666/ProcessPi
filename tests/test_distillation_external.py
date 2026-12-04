@@ -193,3 +193,20 @@ def test_unconnected_overhead_is_refused():
     col.connect_outlet("bottoms", MaterialStream("B"))
     with pytest.raises(ValueError, match="outlet port 'overhead' is not connected"):
         col.simulate()
+
+
+def test_distillation_docs_example_output():
+    # docs/user-guide/equipment/distillation_column.md, "External condenser and reboiler".
+    import contextlib
+    import io
+    import pathlib
+    import re
+
+    page = pathlib.Path(__file__).resolve().parents[1] / "docs/user-guide/equipment/distillation_column.md"
+    section = page.read_text(encoding="utf-8").split("### External condenser and reboiler", 1)[1]
+    code = re.search(r"```python\n(.*?)```", section, re.S).group(1)
+    shown = re.search(r"``` text\n(.*?)```", section, re.S).group(1)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(code, str(page), "exec"), {})
+    assert out.getvalue() == shown
