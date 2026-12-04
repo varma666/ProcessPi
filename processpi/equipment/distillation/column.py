@@ -51,7 +51,12 @@ class DistillationColumn(Equipment):
     """
     Shortcut design and tray sizing of a simple distillation column.
 
-    Ports: inlet ``feed``; outlets ``distillate`` and ``bottoms``.
+    Ports: inlet ``feed``; outlets ``distillate`` and ``bottoms``. With
+    ``condenser="external"`` the column has no ``distillate`` outlet: it sends
+    its overhead vapour out on ``overhead`` and takes the reflux back on
+    ``reflux``. With ``reboiler="external"`` it has no ``bottoms`` outlet: it
+    sends the liquid leaving its bottom tray out on ``reboiler_draw`` and takes
+    the boil-up back on ``boilup``. See ``simulate()``.
 
     Specs (keyword arguments):
         light_key, heavy_key (str): key component names, as in the feed composition.
@@ -81,6 +86,11 @@ class DistillationColumn(Equipment):
         surface_tension: N/m (default 0.020, where Fair's correction is 1;
             ProcessPI components carry no surface tension yet).
         flooding_k_factor: tray-geometry factor K on the flooding velocity (default 1.0).
+        condenser: "internal" (default: the total condenser is part of the
+            column) or "external" (a CondenserHX and a Splitter in the flowsheet).
+        reboiler: "internal" (default: the partial reboiler is part of the
+            column) or "external" (a ReboilerHX and a FlashDrum in the flowsheet).
+            External ends need ``components``.
 
     The defaults for tray spacing, flood fraction and downcomer area are
     common starting values for a first sizing, not code requirements; each
@@ -100,7 +110,29 @@ class DistillationColumn(Equipment):
     def __init__(self, name: str = "DistillationColumn", feed: Optional[MaterialStream] = None,
                  distillate: Optional[MaterialStream] = None, bottoms: Optional[MaterialStream] = None,
                  **specs: Any):
-        super().__init__(name, inlet_names=["feed"], outlet_names=["distillate", "bottoms"])
+        modes = {}
+        for end in ("condenser", "reboiler"):
+            mode = str(specs.get(end) or "internal").lower()
+            if mode not in {"internal", "external"}:
+                raise ValueError(f"{name}: {end} must be 'internal' or 'external', not {specs.get(end)!r}.")
+            modes[end] = mode
+        inlet_names, outlet_names = ["feed"], []
+        if modes["condenser"] == "external":
+            inlet_names.append("reflux")
+            outlet_names.append("overhead")
+        else:
+            outlet_names.append("distillate")
+        if modes["reboiler"] == "external":
+            inlet_names.append("boilup")
+            outlet_names.append("reboiler_draw")
+        else:
+            outlet_names.append("bottoms")
+        super().__init__(name, inlet_names=inlet_names, outlet_names=outlet_names)
+        self.condenser_mode, self.reboiler_mode = modes["condenser"], modes["reboiler"]
+        if distillate is not None and self.condenser_mode == "external":
+            raise ValueError(f"{name}: with an external condenser the distillate comes from the splitter; connect 'overhead' instead.")
+        if bottoms is not None and self.reboiler_mode == "external":
+            raise ValueError(f"{name}: with an external reboiler the bottoms come from the flash drum; connect 'reboiler_draw' instead.")
         if feed is not None:
             self.connect_inlet("feed", feed)
         if distillate is not None:
@@ -120,11 +152,11 @@ class DistillationColumn(Equipment):
 
     @property
     def distillate(self) -> Optional[MaterialStream]:
-        return self.outlets["distillate"]
+        return self.outlets.get("distillate")
 
     @property
     def bottoms(self) -> Optional[MaterialStream]:
-        return self.outlets["bottoms"]
+        return self.outlets.get("bottoms")
 
     # ------------------------------------------------------------------
     # Input helpers
@@ -294,6 +326,8 @@ class DistillationColumn(Equipment):
         if has_components == has_alpha:
             raise ValueError(f"{self.name}: give exactly one of `components` or `relative_volatility`.")
 
+        if not has_components and "external" in (self.condenser_mode, self.reboiler_mode):
+            raise ValueError(f"{self.name}: an external condenser or reboiler needs `components` for its stream states.")
         vle = self._get_vle() if has_components else None
         lk, hk = self._resolve_name(lk), self._resolve_name(hk)
         feed = self._feed_state()
@@ -415,6 +449,16 @@ class DistillationColumn(Equipment):
         if vle is not None:
             self._thermal_and_sizing(data, vle, p, x_d, x_b, z, t_top, t_bottom,
                                      l_top, v_top, l_bottom, v_bottom, alpha[lk], n_theo, n_rect)
+            if "external" in (self.condenser_mode, self.reboiler_mode):
+                data["external"] = self._external_streams(vle, p, x_d, x_b, l_top, v_top, l_bottom, v_bottom, b_total)
+                data["external_ports"] = tuple(
+                    port for port, mode in (("overhead", self.condenser_mode), ("reboiler_draw", self.reboiler_mode))
+                    if mode == "external"
+                )
+                data["assumptions"].append(
+                    "External condenser/reboiler: the column keeps its own reflux ratio; the returned reflux "
+                    "and boil-up are checked against its design, not used to change it."
+                )
         elif s.get("tray_efficiency") is not None:
             self._actual_trays(data, float(s["tray_efficiency"]), n_theo, n_rect, "specified")
         else:
@@ -586,6 +630,36 @@ class DistillationColumn(Equipment):
         data["flood_fraction"] = flood
         data["tray_section_height"] = Length(data["actual_trays"] * spacing, "m")
 
+    def _external_streams(self, vle, p, x_d, x_b, l_top, v_top, l_bottom, v_bottom, b_total) -> Dict[str, Any]:
+        """
+        The streams an external condenser and reboiler exchange with the column,
+        from its constant-molar-overflow design.
+
+        Top (total condenser): the overhead vapour is V = (R + 1) D at the
+        distillate composition and its dew point; the reflux back is L = R D,
+        saturated liquid of the same composition.
+
+        Bottom (partial reboiler, a theoretical stage): the liquid leaving the
+        bottom tray is L' and the boil-up V', with V' in equilibrium with the
+        bottoms x_B at its bubble point. The draw composition follows from the
+        reboiler balance L' x_N = V' y_B + B x_B, at its bubble point; flashing
+        it at the reboiler temperature gives V'/L' vapour, y_B and x_B back.
+        """
+        t_reb, y_b = vle.equilibrium_vapor(x_b, p)
+        x_n = {n: (v_bottom * y_b[n] + b_total * x_b[n]) / l_bottom for n in x_b}
+        return {
+            "overhead": {"flow": MolarFlowRate(v_top, "mol/s"), "x": dict(x_d), "phase": "gas",
+                         "temperature": Temperature(vle.dew_temperature(x_d, p), "K")},
+            "reflux": {"flow": MolarFlowRate(l_top, "mol/s"), "x": dict(x_d), "phase": "liquid",
+                       "temperature": Temperature(vle.bubble_temperature(x_d, p), "K")},
+            "reboiler_draw": {"flow": MolarFlowRate(l_bottom, "mol/s"), "x": x_n, "phase": "liquid",
+                              "temperature": Temperature(vle.bubble_temperature(x_n, p), "K")},
+            "boilup": {"flow": MolarFlowRate(v_bottom, "mol/s"), "x": dict(y_b), "phase": "gas",
+                       "temperature": Temperature(t_reb, "K")},
+            "vapor_fraction_reboiler": v_bottom / l_bottom,
+            "reflux_split": l_top / v_top,
+        }
+
     # ------------------------------------------------------------------
     # Flowsheet
     # ------------------------------------------------------------------
@@ -593,18 +667,34 @@ class DistillationColumn(Equipment):
         """
         Solve the column as a flowsheet unit: run design() and write the
         products to the streams on the ``distillate`` and ``bottoms`` ports.
+
+        An external end writes its outgoing stream instead (``overhead``,
+        saturated vapour; ``reboiler_draw``, saturated liquid) and checks the
+        stream that comes back (``reflux``, ``boilup``) against the design: the
+        column keeps its own reflux ratio, and the returned flow and
+        composition are reported in ``reflux_check`` / ``boilup_check`` (and
+        in the summary). A return port with no stream or no flow yet, as on the
+        first pass of a recycle loop, is reported as not returned.
         """
-        for port in ("distillate", "bottoms"):
+        for port in self.outlets.keys():
             if self.outlets[port] is None:
                 raise ValueError(f"{self.name}: outlet port '{port}' is not connected.")
         results = self.design()
         data = results.data
         temps = data.get("temperatures", {})
         vle = self._vle
+        pressure = data["pressure"]
         for port, key, t_key in (("distillate", "D", "condenser"), ("bottoms", "B", "reboiler")):
-            product = data[port]
-            self._write_product(self.outlets[port], product["x"], product[key], data["pressure"], temps.get(t_key), vle)
-        return {
+            if port in self.outlets:
+                product = data[port]
+                self._write_product(self.outlets[port], product["x"], product[key], pressure, temps.get(t_key), vle)
+        external = data.get("external", {})
+        for port in ("overhead", "reboiler_draw"):
+            if port in self.outlets:
+                state = external[port]
+                self._write_product(self.outlets[port], state["x"], state["flow"], pressure,
+                                    state["temperature"], vle, phase=state["phase"])
+        out = {
             "distillate_flow": data["distillate"]["D"],
             "bottoms_flow": data["bottoms"]["B"],
             "N_theoretical": data["N_theoretical"],
@@ -613,10 +703,43 @@ class DistillationColumn(Equipment):
             "reboiler_duty": data.get("reboiler_duty"),
             "diameter": data.get("diameter"),
         }
+        for port in ("reflux", "boilup"):
+            if port in self.inlets:
+                check = self._check_return(self.inlets[port], external[port], vle)
+                data[f"{port}_check"] = check
+                out[f"{port}_check"] = check
+        return out
+
+    @staticmethod
+    def _check_return(stream: Optional[MaterialStream], expected: Dict[str, Any], vle: IdealVLE) -> Dict[str, Any]:
+        """Compare a returned reflux or boil-up stream with the design's."""
+        check: Dict[str, Any] = {"expected_flow": expected["flow"], "expected_x": dict(expected["x"])}
+        flow = stream.molar_flow() if stream is not None else None
+        if flow is None or flow.to("mol/s").value <= 0.0 or not stream.components:
+            check["returned"] = False
+            return check
+        x = dict(stream.components)
+        if str(getattr(stream, "basis", "mole")).lower() != "mole":
+            moles = {n: w / vle.molecular_weight(vle.resolve(n)) for n, w in x.items()}
+            total = sum(moles.values())
+            x = {n: m / total for n, m in moles.items()}
+        x = {vle.resolve(n): v for n, v in x.items()}
+        n_expected = expected["flow"].to("mol/s").value
+        n_returned = flow.to("mol/s").value
+        names = set(x) | set(expected["x"])
+        check.update({
+            "returned": True,
+            "returned_flow": MolarFlowRate(n_returned, "mol/s"),
+            "returned_x": x,
+            "flow_error": (n_returned - n_expected) / n_expected,
+            "composition_error": max(abs(x.get(n, 0.0) - expected["x"].get(n, 0.0)) for n in names),
+        })
+        return check
 
     @staticmethod
     def _write_product(stream: MaterialStream, x: Dict[str, float], flow: MolarFlowRate,
-                       pressure: Pressure, temperature: Optional[Temperature], vle: Optional[IdealVLE]) -> None:
+                       pressure: Pressure, temperature: Optional[Temperature], vle: Optional[IdealVLE],
+                       phase: str = "liquid") -> None:
         stream.components = dict(x)
         stream.basis = "mole"
         stream.component = None
@@ -625,7 +748,7 @@ class DistillationColumn(Equipment):
         stream.flow_rate = None
         stream.pressure = pressure
         stream.temperature = temperature
-        stream.phase = "liquid"
+        stream.phase = phase
         stream.specific_heat = None
         stream.density = None
         # The product's properties come from its composition, not from values
@@ -639,12 +762,13 @@ class DistillationColumn(Equipment):
         stream._mass_flow = MassFlowRate(flow.value * vle.mixture_mw(x) / 1000.0, "kg/s")
         if temperature is None:
             return
-        # Saturated liquid (total condenser, reboiler liquid): a Mixture gives
-        # the stream the density, heat capacity, viscosity and conductivity an
-        # exchanger or a pipe downstream needs.
+        # Saturated liquid (total condenser, reboiler liquid) or saturated
+        # vapour (overhead): a Mixture gives the stream the density, heat
+        # capacity, viscosity and conductivity an exchanger or a pipe
+        # downstream needs.
         stream.component = Mixture.from_names(
             x, [vle.component_class(n) for n in vle.names],
-            temperature=temperature, pressure=pressure, phase="liquid",
+            temperature=temperature, pressure=pressure, phase=phase,
         )
         try:
             stream.density = stream.component.density()

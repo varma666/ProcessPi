@@ -16,6 +16,10 @@ class DistillationResults:
     def get(self, key: str, default: Any = None) -> Any:
         return self.data.get(key, default)
 
+    @staticmethod
+    def _ports(d) -> tuple:
+        return tuple(d.get("external_ports", ()))
+
     def summary(self) -> str:
         d = self.data
         lines = []
@@ -89,6 +93,29 @@ class DistillationResults:
             lines.append(f"Reboiler            : {fmt(t['reboiler'], 'C', 2)}")
             lines.append(f"Condenser duty      : {fmt(d['condenser_duty'], 'kW', 1)}")
             lines.append(f"Reboiler duty       : {fmt(d['reboiler_duty'], 'kW', 1)}")
+
+        if d.get("external"):
+            ext = d["external"]
+            section("External condenser and reboiler")
+            for key, label, port_in in (("overhead", "Overhead vapour", None), ("reflux", "Reflux expected", "reflux_check"),
+                                        ("reboiler_draw", "Reboiler draw", None), ("boilup", "Boil-up expected", "boilup_check")):
+                if key in ("overhead", "reflux") and "overhead" not in self._ports(d):
+                    continue
+                if key in ("reboiler_draw", "boilup") and "reboiler_draw" not in self._ports(d):
+                    continue
+                state = ext[key]
+                lines.append(f"{label:<20}: {fmt(state['flow'], 'kmol/h')} at {fmt(state['temperature'], 'C', 2)} ({state['phase']})")
+                check = d.get(port_in) if port_in else None
+                if port_in and check is not None:
+                    if check.get("returned"):
+                        lines.append(f"  returned          : flow {check['flow_error'] * 100:+.3f} %, "
+                                     f"composition within {check['composition_error']:.2e}")
+                    else:
+                        lines.append("  returned          : not yet")
+            if "reboiler_draw" in self._ports(d):
+                lines.append(f"Reboiler V'/L'      : {ext['vapor_fraction_reboiler']:.4f}")
+            if "overhead" in self._ports(d):
+                lines.append(f"Reflux split L/V    : {ext['reflux_split']:.4f}")
 
         if "hydraulics" in d:
             section("Column sizing (tray column)")
