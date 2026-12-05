@@ -305,6 +305,97 @@ its critical temperature, and `gas_low_pressure` (up to 3 bar) or
 
 ------------------------------------------------------------------------
 
+# Flowsheet simulation: condensing and boiling
+
+As a `Flowsheet` unit, an exchanger's `simulate()` closes its energy balance and
+writes the outlet streams. One or both sides may condense or boil.
+
+A side that changes phase leaves at a molar vapour fraction (0 = saturated
+liquid, 1 = saturated vapour) at its inlet pressure, so its outlet is at the
+bubble point, the dew point or in between (Raoult's law). Its heat is the
+enthalpy change to that state: sensible heat in the inlet phase, then the heat of
+vaporisation of the moles that change phase. A side that stays in its phase
+takes the duty as sensible heat with the cp of its inlet. Steam is a `Steam`
+stream (CoolProp) or a `Water` stream.
+
+| Spec | Meaning |
+|---|---|
+| `hot_out_vapor_fraction`, `cold_out_vapor_fraction` | outlet vapour fraction of a side that changes phase |
+| `hot_out_phase="liquid"`, `cold_out_phase="gas"` | the same as a vapour fraction of 0 or 1 |
+| `hot_out_temperature`, `cold_out_temperature` | outlet of a side that stays in its phase |
+
+A `CondenserHX` with `condensation_mode="total"` (the default) condenses its hot
+side to 0; a `ReboilerHX` or `EvaporatorHX` needs `cold_out_vapor_fraction`.
+
+There is one energy balance, so exactly one quantity is left open and solved:
+the flow of one side (its inlet has no flow) or the outlet temperature of a side
+that stays in its phase. A solved flow is written to the outlet stream; the
+inlet is left as given. Nothing open, or two things open, is refused with a
+message, and so is a temperature cross at either end.
+
+``` python
+from processpi.components import Benzene, Mixture, Steam, Toluene
+from processpi.equipment.heatexchangers import CondenserHX, ReboilerHX
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, SpecificHeat, Temperature
+
+
+def btx(name, t, phase):
+    return MaterialStream(
+        name,
+        component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=Temperature(t, "C"),
+                          pressure=Pressure(1, "atm"), phase=phase),
+        temperature=Temperature(t, "C"), pressure=Pressure(1, "atm"),
+        molar_flow=MolarFlowRate(100, "mol/s"), phase=phase,
+    )
+
+
+# Total condenser: vapour at 105 C to saturated liquid, cooling water 25 -> 35 C.
+cw = MaterialStream("CW", temperature=Temperature(25, "C"), pressure=Pressure(3, "bar"),
+                    specific_heat=SpecificHeat(4180, "J/kgK"))      # no flow: it is solved
+condenser = CondenserHX(name="E-101", cold_out_temperature=Temperature(35, "C"))
+condenser.connect_inlet("hot_in", btx("overhead", 105, "gas"))
+condenser.connect_inlet("cold_in", cw)
+condenser.connect_outlet("hot_out", MaterialStream("condensate"))
+condenser.connect_outlet("cold_out", MaterialStream("CW return"))
+r = condenser.simulate()
+print(f"Q          {r['Q'].to('kW').original_value:.1f} kW")
+print(f"condensate {condenser.hot_out.temperature.to('C').original_value:.2f} C, {condenser.hot_out.phase}")
+print(f"water      {r['cold_mass_flow'].to('kg/s').original_value:.2f} kg/s")
+
+# Kettle reboiler: 40 % of the bottoms liquid boiled by 3 bar steam.
+steam = MaterialStream(
+    "LP steam",
+    component=Steam(temperature=Temperature(140, "C"), pressure=Pressure(3, "bar"), phase="gas"),
+    temperature=Temperature(140, "C"), pressure=Pressure(3, "bar"), phase="gas",
+)                                                                    # no flow: it is solved
+reboiler = ReboilerHX(name="E-102", hot_out_phase="liquid", cold_out_vapor_fraction=0.4)
+reboiler.connect_inlet("hot_in", steam)
+reboiler.connect_inlet("cold_in", btx("bottoms", 92.15, "liquid"))
+reboiler.connect_outlet("hot_out", MaterialStream("condensate"))
+reboiler.connect_outlet("cold_out", MaterialStream("boil-up"))
+r = reboiler.simulate()
+print(f"Q          {r['Q'].to('kW').original_value:.1f} kW")
+print(f"boil-up    {reboiler.cold_out.temperature.to('C').original_value:.2f} C, {reboiler.cold_out.phase}")
+print(f"steam      {r['hot_mass_flow'].to('kg/h').original_value:.0f} kg/h, condensate at "
+      f"{reboiler.hot_out.temperature.to('C').original_value:.2f} C")
+```
+
+``` text
+Q          3379.9 kW
+condensate 92.15 C, liquid
+water      80.86 kg/s
+Q          1305.7 kW
+boil-up    94.83 C, two-phase
+steam      2158 kg/h, condensate at 133.52 C
+```
+
+The boil-up leaves two-phase; a `FlashDrum` at its temperature and pressure
+splits it into the 40 % vapour and the liquid. Not modelled: subcooling or
+superheating at the outlet, pressure drop, and a pinch inside the exchanger.
+
+------------------------------------------------------------------------
+
 # Key Features
 
 -   Unified API
