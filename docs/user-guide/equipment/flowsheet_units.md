@@ -1,8 +1,9 @@
-# Flowsheet units
+# Flowsheet units and recycle loops
 
 `Mixer`, `Splitter` and `FlashDrum` are the stream units a flowsheet needs
 around a column and between exchangers. Each is an `Equipment` with named
-ports, so it connects into a `Flowsheet` like the column and the exchangers.
+ports, so it connects into a `Flowsheet` like the column and the exchangers. A `Flowsheet`
+converges recycle loops on tear streams (see below).
 
 ## Example: flashing a benzene/toluene feed
 
@@ -83,3 +84,97 @@ feed's.
   point as vapour only; the other outlet carries zero flow.
 - `data["duty_w"]` is the heat added, in W, to bring the feed to the drum's
   state (negative when heat is removed), with ideal mixing.
+
+## Recycle loops
+
+`Flowsheet.run()` groups the units into loops and tears one stream in each
+cycle (or the streams given as `tear_streams=[...]`). Each pass runs the
+loop once; the tear stream's species molar flows, temperature and pressure
+are compared with those the pass produced (Perry's 8th ed., p. 3-89).
+
+| Argument | Default | Meaning |
+|----------|---------|---------|
+| `tear_streams` | chosen automatically | streams (or names) to tear |
+| `method` | `"wegstein"` | or `"direct"` (successive substitution) |
+| `max_iterations` | 100 | passes allowed per loop |
+| `tolerance` | 1e-6 | largest relative change of a tear stream |
+| `q_min`, `q_max` | -5, 0 | bounds on Wegstein's q |
+
+Wegstein's update (Perry's 8th ed., p. 3-44) is applied to each variable:
+x(k+1) = q x(k) + (1 - q) F(x(k)), with q = s / (s - 1) from the slope s of
+the last two passes. q below 0 speeds up a loop that creeps towards the
+answer; q = 0 is direct substitution.
+
+A tear stream with no estimate starts empty, as if it carried no flow. If the
+unit it feeds cannot run without it, give the stream an estimate (a component,
+flow, temperature and pressure).
+
+`run()` returns, and keeps as `fs.convergence`, a report:
+`{"converged": True, "loops": [{"units", "tear_streams", "method",
+"iterations", "error", "history", "converged"}]}`. A loop that runs out of
+passes gives a warning and `"converged": False`.
+
+## Example: a flash drum with liquid recycle
+
+A 50/50 benzene/toluene liquid at 25 C is mixed with recycled liquid and
+flashed at 95 C and 1 atm. Half the drum liquid is recycled, half leaves as
+product.
+
+```python
+from processpi.components import Benzene, Mixture, Toluene
+from processpi.equipment import FlashDrum, Mixer, Splitter
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(25, "C"), Pressure(1, "atm")
+feed = MaterialStream(
+    "feed",
+    component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=t, pressure=p, phase="liquid"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid",
+)
+mixed, vapor, liquid = MaterialStream("mixed"), MaterialStream("vapor"), MaterialStream("liquid")
+product, recycle = MaterialStream("product"), MaterialStream("recycle")
+
+mixer = Mixer("M-101")
+drum = FlashDrum("V-101", temperature=Temperature(95, "C"))
+split = Splitter("S-101", {"product": 0.5, "recycle": 0.5})
+
+fs = Flowsheet("Flash with liquid recycle")
+fs.connect(feed, mixer, "in1")
+fs.connect(mixed, mixer, "out", drum, "in")
+fs.connect(liquid, drum, "liquid", split, "in")
+fs.connect(recycle, split, "recycle", mixer, "in2")   # the recycle loop
+drum.connect_outlet("vapor", vapor)
+split.connect_outlet("product", product)
+
+report = fs.run()
+fs.print_stream_table()
+```
+
+`fs.run()` finds the loop, tears `recycle` and converges in 4 passes
+(`report["loops"][0]`). The drum vaporises 26.9 % of what it receives and needs
+2427 kW (`drum.data["vapor_fraction"]`, `drum.data["duty_w"]`).
+
+```
+Flowsheet: Flash with liquid recycle
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+feed          -               M-101:in1       liquid      25.00   1.0132     8.5126        100  Benzene 0.5000, Toluene 0.5000
+mixed         M-101:out       V-101:in        liquid      51.82   1.0132     13.494     157.62  Benzene 0.4656, Toluene 0.5344
+liquid        V-101:liquid    S-101:in        liquid      95.00   1.0132     9.9624     115.24  Benzene 0.4059, Toluene 0.5941
+recycle       S-101:recycle   M-101:in2       liquid      95.00   1.0132     4.9812     57.622  Benzene 0.4059, Toluene 0.5941
+vapor         V-101:vapor     -               gas         95.00   1.0132     3.5314     42.378  Benzene 0.6280, Toluene 0.3720
+product       S-101:product   -               liquid      95.00   1.0132     4.9812     57.622  Benzene 0.4059, Toluene 0.5941
+```
+
+At steady state the vapour and the product leave with the drum's equilibrium
+compositions, so together they are exactly one flash of the fresh feed at
+95 C: 42.378 mol/s of vapour, the same as a single `FlashDrum` on the feed.
+
+## Output
+
+A flowsheet runs quietly. `Flowsheet(name, verbose=True)` prints each unit as
+it runs and one line per recycle loop. `fs.stream_table()` returns one row
+per stream (from, to, phase, temperature, pressure, mass and molar flow,
+composition); `fs.print_stream_table()` prints it in C, bar, kg/s and mol/s.

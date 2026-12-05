@@ -6,6 +6,8 @@ from typing import Dict, List, Optional, Union
 from ..equipment.base import Equipment
 from ..streams.energy import EnergyStream
 from ..streams.material import MaterialStream
+from ..units import MassFlowRate
+from .recycle import plan, solve_loop
 
 
 class Flowsheet:
@@ -18,10 +20,16 @@ class Flowsheet:
     - Auto-build execution order from connections
     - Run equipment automatically
     - Collect results for summary
+
+    Args:
+        name: flowsheet name.
+        verbose: print each unit as it runs, and how each recycle loop
+            converged (default False: run quietly).
     """
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, verbose: bool = False):
         self.name = name
+        self.verbose = verbose
         self.equipment: List[Equipment] = []
         self.material_streams: List[MaterialStream] = []
         self.energy_streams: List[EnergyStream] = []
@@ -153,22 +161,155 @@ class Flowsheet:
     # --------------------------
     # Simulation
     # --------------------------
-    def run(self):
-        """Topologically sorted flowsheet solve."""
-        order = self._topological_order()
-        name_to_unit = {u.name: u for u in self.equipment}
+    def run(
+        self,
+        tear_streams: Optional[List[Union[MaterialStream, str]]] = None,
+        method: str = "wegstein",
+        max_iterations: int = 100,
+        tolerance: float = 1e-6,
+        q_min: float = -5.0,
+        q_max: float = 0.0,
+    ):
+        """
+        Topologically sorted flowsheet solve, with recycle loops converged on
+        tear streams (see ``processpi.integration.recycle``).
 
-        for uname in order:
-            unit = name_to_unit[uname]
-            print(f"➡️ Running {unit.name} ({unit.__class__.__name__})")
-            result = unit.simulate()
-            unit.data = result
+        Args:
+            tear_streams: streams (or their names) to tear; by default one is
+                chosen in every loop.
+            method: "wegstein" (default) or "direct" (successive substitution).
+            max_iterations: passes allowed per loop.
+            tolerance: largest relative change of a tear stream's species molar
+                flows (relative to its total), temperature and pressure.
+            q_min, q_max: bounds on Wegstein's q.
+
+        Returns the convergence report, also kept as ``self.convergence``:
+        ``{"converged": bool, "loops": [one report per loop]}``.
+        """
+        if method not in ("wegstein", "direct"):
+            raise ValueError(f"method must be 'wegstein' or 'direct', not {method!r}.")
+        blocks = plan(self.equipment, self.connections, tear_streams)
+        loops = []
+        if not any(kind == "loop" for kind, *_ in blocks):
+            # No recycle: the order flowsheets have always run in.
+            name_to_unit = {u.name: u for u in self.equipment}
+            for uname in self._topological_order():
+                unit = name_to_unit[uname]
+                self._announce(unit)
+                unit.data = unit.simulate()
+        else:
+            for kind, *rest in blocks:
+                if kind == "unit":
+                    self._announce(rest[0])
+                    rest[0].data = rest[0].simulate()
+                else:
+                    order, tears = rest
+                    report = solve_loop(order, tears, max_iterations, tolerance, method,
+                                        q_min, q_max, self._announce)
+                    loops.append(report)
+                    if self.verbose:
+                        state = "converged" if report["converged"] else "NOT converged"
+                        print(f"Loop {', '.join(report['units'])}: {state} in {report['iterations']} passes "
+                              f"(tear: {', '.join(report['tear_streams'])}, error {report['error']:.3g})")
+        self.convergence = {"converged": all(r["converged"] for r in loops), "loops": loops}
+        return self.convergence
+
+    def _announce(self, unit):
+        if self.verbose:
+            print(f"Running {unit.name} ({unit.__class__.__name__})")
 
     def solve_sequential(self):
         """Simple sequential solve in registration order."""
         for unit in self.equipment:
-            print(f"➡️ Running {unit.name} ({unit.__class__.__name__})")
+            self._announce(unit)
             unit.data = unit.simulate()
+
+    # --------------------------
+    # Stream table
+    # --------------------------
+    def _all_streams(self) -> List[MaterialStream]:
+        """Registered material streams, then any other stream on a unit port, in unit order."""
+        streams = list(self.material_streams)
+        seen = {id(s) for s in streams}
+        for unit in self.equipment:
+            for ports in (unit.inlets, unit.outlets):
+                for stream in ports.values_ordered():
+                    if isinstance(stream, MaterialStream) and id(stream) not in seen:
+                        streams.append(stream)
+                        seen.add(id(stream))
+        return streams
+
+    def stream_table(self) -> List[Dict]:
+        """
+        One row per material stream: ``stream``, ``from`` and ``to``
+        ("unit:port", or None at the flowsheet boundary), ``phase``,
+        ``temperature``, ``pressure``, ``mass_flow``, ``molar_flow``,
+        ``composition`` ({name: fraction}) and its ``basis``.
+        """
+        sources, destinations = {}, {}
+        for unit in self.equipment:
+            for port, stream in zip(unit.outlets._order, unit.outlets.values_ordered()):
+                if stream is not None:
+                    sources[id(stream)] = f"{unit.name}:{port}"
+            for port, stream in zip(unit.inlets._order, unit.inlets.values_ordered()):
+                if stream is not None:
+                    destinations[id(stream)] = f"{unit.name}:{port}"
+        rows = []
+        for s in self._all_streams():
+            molar = s.molar_flow()
+            mass = s.mass_flow()
+            if mass is None and molar is not None and s.avg_mw():
+                mass = MassFlowRate(molar.to("mol/s").value * s.avg_mw(), "kg/s")
+            rows.append({
+                "stream": s.name,
+                "from": sources.get(id(s)),
+                "to": destinations.get(id(s)),
+                "phase": s.phase,
+                "temperature": s.temperature,
+                "pressure": s.pressure,
+                "mass_flow": mass,
+                "molar_flow": molar,
+                "composition": dict(s.components),
+                "basis": s.basis,
+            })
+        return rows
+
+    def print_stream_table(self) -> None:
+        """Print the stream table: T in C, P in bar, flows in kg/s and mol/s, mole or mass fractions."""
+        def num(value, unit, fmt):
+            # .value is always in the base unit; the converted number is original_value.
+            return "-" if value is None else format(value.to(unit).original_value, fmt)
+
+        titles = ["Stream", "From", "To", "Phase", "T, C", "P, bar", "kg/s", "mol/s"]
+        widths = [14, 16, 16, 8, 9, 9, 11, 11]  # the minimum width of each column
+        text_columns = 4                         # left-aligned; the numbers are right-aligned
+        rows = []
+        for row in self.stream_table():
+            comp = ", ".join(f"{n} {x:.4f}" for n, x in row["composition"].items())
+            if comp and row["basis"] == "mass":
+                comp += " (mass)"
+            rows.append((
+                [row["stream"], row["from"] or "-", row["to"] or "-", row["phase"] or "-",
+                 num(row["temperature"], "C", ".2f"), num(row["pressure"], "bar", ".4f"),
+                 num(row["mass_flow"], "kg/s", ".5g"), num(row["molar_flow"], "mol/s", ".5g")],
+                comp,
+            ))
+        # A long name or number widens its column, so neighbours never run together.
+        for cells, _ in rows:
+            for i, cell in enumerate(cells):
+                widths[i] = max(widths[i], len(cell) + (2 if i < text_columns else 1))
+
+        def line(cells):
+            return "".join(
+                cell.ljust(widths[i]) if i < text_columns else cell.rjust(widths[i]) for i, cell in enumerate(cells)
+            )
+
+        header = line(titles) + "  Composition"
+        print(f"Flowsheet: {self.name}")
+        print(header)
+        print("-" * len(header))
+        for cells, comp in rows:
+            print(f"{line(cells)}  {comp}")
 
     def summary(self):
         print(f"\nFlowsheet: {self.name}")
