@@ -1,6 +1,10 @@
 """FlowsheetEngine: fit() checks, run() results, and the docs examples."""
 
+import contextlib
+import io
 import re
+import warnings
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +13,9 @@ from processpi.equipment import FlashDrum, Mixer, Splitter
 from processpi.integration import Flowsheet, FlowsheetEngine, FlowsheetResults
 from processpi.streams import MaterialStream
 from processpi.units import MolarFlowRate, Pressure, Temperature
+
+ROOT = Path(__file__).resolve().parents[1]
+
 
 def liquid_feed(name="feed", benzene=0.5, t_c=25.0, mol_s=100.0):
     t, p = Temperature(t_c, "C"), Pressure(1, "atm")
@@ -379,3 +386,28 @@ def test_flowsheet_records_its_run_order_and_formats_the_stream_table(capsys):
     assert fs.run_order == [{"loop": ["M-101", "V-101", "S-101"], "tear_streams": ["recycle"]}]
     fs.print_stream_table()
     assert capsys.readouterr().out == fs.format_stream_table() + "\n"
+
+
+# ----------------------------------------------------------------------
+# Docs examples: each python block runs and prints the text block after it
+# ----------------------------------------------------------------------
+DOC_PAGES = [
+    "docs/user-guide/equipment/flowsheet_engine.md",
+    "docs/examples/integration/flash_liquid_recycle.md",
+    "docs/examples/integration/feed_preheater_recycle.md",
+]
+
+
+@pytest.mark.parametrize("page", DOC_PAGES)
+def test_docs_examples_print_what_the_page_shows(page):
+    text = (ROOT / page).read_text(encoding="utf-8")
+    pairs = re.findall(r"```python\n(.*?)```\n\n```text\n(.*?)\n```", text, re.S)
+    assert pairs, f"{page} has no python block followed by its output"
+    namespace = {}
+    for code, shown in pairs:
+        buffer = io.StringIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with contextlib.redirect_stdout(buffer):
+                exec(code, namespace)
+        assert buffer.getvalue().rstrip() == shown.rstrip()

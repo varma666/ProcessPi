@@ -58,3 +58,14 @@ This gallery demonstrates pipeline sizing, pressure drop, and network modeling u
     Estimate pressure drop using Hazen–Williams formula in US units.
 
 </div>
+
+## Flowsheets
+<div class="grid cards" markdown>
+
+-   **[Flash Drum with Liquid Recycle](integration/flash_liquid_recycle.md)**  
+    A benzene/toluene feed flashed at 95 C with half the drum liquid recycled, run with `FlowsheetEngine`.
+
+-   **[Feed Preheater in a Recycle Loop](integration/feed_preheater_recycle.md)**  
+    A hot-water shell-and-tube preheater inside the recycle loop of the flash drum, with mass and heat checks.
+
+</div>

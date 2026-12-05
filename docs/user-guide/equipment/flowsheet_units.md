@@ -178,3 +178,7 @@ A flowsheet runs quietly. `Flowsheet(name, verbose=True)` prints each unit as
 it runs and one line per recycle loop. `fs.stream_table()` returns one row
 per stream (from, to, phase, temperature, pressure, mass and molar flow,
 composition); `fs.print_stream_table()` prints it in C, bar, kg/s and mol/s.
+
+To give all the connections at once, have the layout checked before it runs
+and get one summary of the run, use the
+[Flowsheet Engine](flowsheet_engine.md).

@@ -91,6 +91,7 @@ nav:
           - Pressure Vessels: user-guide/equipment/pressure_vessel.md
           - Distillation Columns: user-guide/equipment/distillation_column.md
           - Flowsheet Units and Recycle: user-guide/equipment/flowsheet_units.md
+          - Flowsheet Engine: user-guide/equipment/flowsheet_engine.md
           - Coming Soon: user-guide/equipment/comming_soon.md
 
           
@@ -125,6 +126,9 @@ nav:
           - Benzene Condenser: examples/equipment/heatexchanger/benzene_condenser.md
           - Double Pipe: examples/equipment/heatexchanger/double_pipe.md
           - N Proponal Condenser : examples/equipment/heatexchanger/nproponal_condenser.md
+      - Flowsheets:
+          - Flash Drum with Liquid Recycle: examples/integration/flash_liquid_recycle.md
+          - Feed Preheater in a Recycle Loop: examples/integration/feed_preheater_recycle.md
           
           
 
