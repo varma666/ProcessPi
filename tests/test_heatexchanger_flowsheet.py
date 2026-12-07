@@ -228,8 +228,16 @@ def test_inlet_without_mass_flow_is_refused():
 
 
 def test_phase_change_is_not_simulated_silently():
+    # Boiling the cold side needs its components (for the bubble point and the
+    # heat of vaporisation); a stream with only a cp is refused, not heated as a liquid.
+    hx = _wired_hx(cold_out_phase="vapor")
+    with pytest.raises(ValueError, match="has no component"):
+        hx.simulate()
+
+
+def test_phase_change_with_a_duty_spec_is_refused():
     hx = _wired_hx(Q=1000.0, cold_out_phase="vapor")
-    with pytest.raises(NotImplementedError, match="sensible heat only"):
+    with pytest.raises(ValueError, match="remove Q"):
         hx.simulate()
 
 

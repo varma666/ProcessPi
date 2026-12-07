@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from processpi.calculations.heat_transfer import HeatExchangerArea, LMTD, OverallHeatTransferCoefficient
 from processpi.calculations.heat_transfer.hx_kern import LatentDuty, SensibleDuty
 from processpi.equipment.base import Equipment
+from processpi.equipment.heatexchangers.phase_change import phase_change_targets, simulate_phase_change
 from processpi.streams.material import MaterialStream
 from processpi.units.temperature import Temperature
 
@@ -1219,22 +1220,12 @@ class HeatExchanger(HeatExchangerBaseMixin, Equipment):
             raise ValueError(f"{self.name}: inlet '{port}' needs a positive mass flow and specific heat.")
         return state
 
-    def _has_phase_change(self) -> bool:
-        if self._is_phase_change_service() or self.specs.get("latent_heat") is not None:
-            return True
-        for side, stream in (("hot", self.hot_in), ("cold", self.cold_in)):
-            in_phase = str(stream.phase or "liquid").lower()
-            out_phase = self.specs.get(f"{side}_out_phase")
-            if out_phase is not None and str(out_phase).lower() != in_phase:
-                return True
-        return False
-
     def _write_outlet(self, port: str, inlet: MaterialStream, t_out_k: float) -> MaterialStream:
         """
         Copy the inlet onto the outlet stream at the new temperature.
 
-        Mass, composition, phase and pressure carry over unchanged: simulate()
-        is a sensible-heat energy balance with no pressure-drop model.
+        Mass, composition, phase and pressure carry over unchanged: this side
+        stays in its phase and there is no pressure-drop model.
         """
         outlet = self.outlets[port]
         outlet.component = inlet.component
@@ -1261,7 +1252,28 @@ class HeatExchanger(HeatExchangerBaseMixin, Equipment):
         Both sides then follow from Q = m_h cp_h (Th_in - Th_out)
         = m_c cp_c (Tc_out - Tc_in), and the results are written to the
         streams on the ``hot_out`` and ``cold_out`` ports.
+
+        When one side condenses or boils (``hot_out_vapor_fraction``,
+        ``cold_out_vapor_fraction``, ``hot_out_phase``/``cold_out_phase``, or
+        a total ``CondenserHX``), its outlet is set by that vapour fraction and
+        the one quantity left open (a flow, or the other side's outlet
+        temperature) is solved: see ``processpi.equipment.heatexchangers.phase_change``.
         """
+        targets = phase_change_targets(self)
+        if targets:
+            # Check every port before writing either outlet, so a failed solve leaves no half-updated streams.
+            for port in ("hot_in", "cold_in"):
+                if self.inlets[port] is None:
+                    raise ValueError(f"{self.name}: inlet port '{port}' is not connected.")
+            for port in ("hot_out", "cold_out"):
+                if self.outlets[port] is None:
+                    raise ValueError(f"{self.name}: outlet port '{port}' is not connected.")
+            return simulate_phase_change(self, targets)
+        if self.specs.get("latent_heat") is not None:
+            raise ValueError(
+                f"{self.name}: simulate() takes the heat of vaporisation from the streams; give "
+                "hot_out_vapor_fraction or cold_out_vapor_fraction for the side that changes phase."
+            )
         given = [key for key in self.DUTY_SPECS if self.specs.get(key) is not None]
         if len(given) != 1:
             raise ValueError(f"{self.name}: simulate() needs exactly one of {list(self.DUTY_SPECS)}, got {given}.")
@@ -1271,8 +1283,6 @@ class HeatExchanger(HeatExchangerBaseMixin, Equipment):
         for port in ("hot_out", "cold_out"):
             if self.outlets[port] is None:
                 raise ValueError(f"{self.name}: outlet port '{port}' is not connected.")
-        if self._has_phase_change():
-            raise NotImplementedError(f"{self.name}: simulate() handles sensible heat only; phase change is not supported yet.")
         if hot["t_k"] <= cold["t_k"]:
             raise ValueError(f"{self.name}: hot inlet ({hot['t_k']} K) must be hotter than cold inlet ({cold['t_k']} K).")
         c_hot = hot["m_dot"] * hot["cp"]
