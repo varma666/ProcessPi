@@ -70,6 +70,16 @@ compatibility.
   says the Appendix 1-2 thick-wall rules apply.
 - The weight estimate uses the surface area of the chosen heads (flat,
   ellipsoidal, torispherical, hemispherical or conical).
+- The hydrotest pressure follows UG-99(b): 1.3 x pressure x the stress ratio,
+  the allowable stress at the test temperature over the allowable stress at
+  the design temperature (never below 1). `test_temperature` is the metal
+  temperature during the test, default 20 °C. The module does not calculate
+  a MAWP, so the design pressure is used in its place. A hot vessel gets a
+  higher test pressure: SA516-70 at 10 bar and 400 °C has a ratio of
+  20.0 / 12.0 ksi = 1.667 and tests at 21.67 bar, not 13 bar. The result
+  reports `hydrotest_stress_ratio`, `hydrotest_test_temperature` and
+  `hydrotest_allowable_stress_test`. With `std="IS2825"` the ratio is not
+  applied (1.3 x design pressure, with a warning).
 
 ## Scope
 
