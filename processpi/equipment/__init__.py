@@ -4,6 +4,7 @@ from .heatexchangers import *
 from .pressure_vessel import PressureVessel, PressureVesselEngine, PressureVessels
 from .distillation import DistillationColumn, DistillationEngine, DistillationResults
 from .mixing import Mixer, Splitter
+from .valve import Valve
 from .flash import FlashDrum
 
 __all__ = [
@@ -24,5 +25,6 @@ __all__ = [
     "DistillationResults",
     "Mixer",
     "Splitter",
+    "Valve",
     "FlashDrum",
 ]

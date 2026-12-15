@@ -392,6 +392,39 @@ def solve_flash(unit: str, z: Mapping, n: Mapping, feeds, p_pa: float, duty_w: f
     return (best[0],) + state(best[0])
 
 
+def write_flashed_outlet(stream, z: Mapping, n_total: float, vapor: Mapping, liquid: Mapping,
+                         temperature: Temperature, pressure: Pressure, mass_kg_s: float):
+    """
+    Write one outlet stream that may be two-phase (a Valve, a Mixer that
+    flashes). Returns (phase, molar vapour fraction). A two-phase outlet gets
+    phase "two-phase", its vapour fraction in ``stream.vapor_fraction`` and no
+    single density or heat capacity.
+    """
+    n_v = sum(vapor.values())
+    n_l = sum(liquid.values())
+    if n_total <= 0.0 or n_v <= 1e-12 * n_total:
+        phase, psi = "liquid", 0.0
+    elif n_l <= 1e-12 * n_total:
+        phase, psi = "gas", 1.0
+    else:
+        phase, psi = "two-phase", n_v / n_total
+    if phase == "two-phase" and len(z) > 1:
+        component = _state(z, temperature, pressure, "two-phase")
+    elif phase == "two-phase":
+        # A pure component at its boiling point: its own phase test cannot say
+        # "two-phase", so it is given no phase; the stream says it.
+        component = _state(z, temperature, pressure, None)
+    else:
+        component = _state(z, temperature, pressure, phase)
+    _write_state(stream, component, temperature, pressure, phase, mass_kg_s)
+    stream.vapor_fraction = psi
+    if phase == "two-phase":
+        # One density or heat capacity does not describe a two-phase stream.
+        stream.density = None
+        stream.specific_heat = None
+    return phase, psi
+
+
 class FlashDrum(Equipment):
     """
     Flash drum: splits a feed into equilibrium vapour and liquid at the drum's
