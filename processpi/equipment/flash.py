@@ -1,5 +1,6 @@
 """
-FlashDrum: an isothermal two-phase flash at a given temperature and pressure.
+FlashDrum: a two-phase flash at a given pressure and either a given
+temperature (isothermal) or a given duty (adiabatic when the duty is zero).
 
     from processpi.components import Benzene, Mixture, Toluene
     from processpi.equipment import FlashDrum
@@ -21,6 +22,9 @@ FlashDrum: an isothermal two-phase flash at a given temperature and pressure.
     drum.connect_outlet("liquid", liquid)
     drum.simulate()                 # vapour fraction, x, y, duty
 
+    FlashDrum("D2", pressure=Pressure(1, "atm"), adiabatic=True)   # finds T
+    FlashDrum("D3", pressure=Pressure(1, "atm"), duty_w=5.0e5)     # 500 kW added
+
 Equilibrium is Raoult's law, K_i = Psat_i(T) / P, the ideal model the
 distillation column uses (``IdealVLE``, ``Mixture``). A component above its
 critical temperature has no vapour pressure and goes to the vapour.
@@ -41,13 +45,26 @@ is removed. Ideal mixing and pressure-independent enthalpies are assumed, as
 in ``Mixer``: each species is heated or cooled in its feed phase to the drum
 temperature, by its own heat capacity, and the moles that change phase take up
 or give off their heat of vaporisation at the drum temperature.
+
+With a duty given instead of a temperature, the drum temperature is the one at
+which that same energy balance returns the given duty. A duty of zero is
+Perry's adiabatic flash (8th ed., p. 13-16, "Adiabatic Flash": given P2 and the
+feed, find T2, V, L, y and x from Eqs. (13-12) to (13-14) and the energy
+balance H_F F = H_V V + H_L L, Eq. (13-17)); another duty is one of the "other
+flash specifications" on the same page. The duty rises with the drum
+temperature (away from the critical points, where the heat of vaporisation
+falls to zero), so it is bracketed from the feed temperature outwards, in steps
+of at most 50 K, and solved by regula falsi (Illinois variant). A pure
+component boils at one temperature, so a duty between "all liquid" and "all
+vapour" at its boiling point leaves it at the boiling point, with the vapour
+share that the duty pays for.
 """
 
 import warnings
 from math import inf, isfinite
 from typing import Dict, Mapping, Optional
 
-from ..units import MassFlowRate, MolarFlowRate, Pressure, Temperature
+from ..units import HeatFlow, MassFlowRate, MolarFlowRate, Pressure, Temperature
 from .base import Equipment
 from .mixing import _SIMPSON_INTERVALS, _mass_flow_kg_s, _phase_name, _species, _state, _write_state
 
@@ -249,13 +266,18 @@ def heat_to_state(n: Mapping, vapor_in: Mapping, t_in: float, pressure: Pressure
 
 class FlashDrum(Equipment):
     """
-    Isothermal flash: splits a feed into equilibrium vapour and liquid at the
-    drum's temperature and pressure (Raoult's law, Rachford-Rice).
+    Flash drum: splits a feed into equilibrium vapour and liquid at the drum's
+    pressure and either its temperature or its duty (Raoult's law,
+    Rachford-Rice).
 
     Args:
         name: unit name.
         temperature: drum temperature. Default: the feed temperature.
         pressure: drum pressure. Default: the feed pressure.
+        duty_w: heat added to the drum, W (negative to remove heat); the drum
+            temperature is then solved from the energy balance. A ``HeatFlow``
+            (heat added) is also accepted. Not with ``temperature``.
+        adiabatic: ``True`` is ``duty_w=0``.
 
     Ports: one inlet, ``in``, and two outlets, ``vapor`` and ``liquid``.
     The feed needs a component (a pure component or a ``Mixture``), a
@@ -263,10 +285,23 @@ class FlashDrum(Equipment):
     """
 
     def __init__(self, name: str, temperature: Optional[Temperature] = None,
-                 pressure: Optional[Pressure] = None):
+                 pressure: Optional[Pressure] = None, duty_w=None, adiabatic: bool = False):
         super().__init__(name, inlet_names=["in"], outlet_names=["vapor", "liquid"])
+        if isinstance(duty_w, HeatFlow):
+            duty_w = duty_w.to("W").value
+        if adiabatic:
+            if duty_w is not None and duty_w != 0:
+                raise ValueError(f"{name}: adiabatic=True means a duty of zero; give one or the other.")
+            duty_w = 0.0
+        if duty_w is not None:
+            if temperature is not None:
+                raise ValueError(f"{name}: give the drum temperature or its duty, not both.")
+            if isinstance(duty_w, bool) or not isinstance(duty_w, (int, float)) or not isfinite(duty_w):
+                raise ValueError(f"{name}: duty_w must be a finite number of watts, not {duty_w!r}.")
+            duty_w = float(duty_w)
         self.temperature = temperature
         self.pressure = pressure
+        self.duty_w = duty_w
         self.data: Dict = {}
 
     def simulate(self) -> Dict:
@@ -293,9 +328,13 @@ class FlashDrum(Equipment):
         n_total = mass * 1000.0 / mw_feed
         n = {cls: n_total * x for cls, x in z.items()}
 
-        k = {cls: k_value(cls, t_drum, p_pa) for cls in z}
-        psi = rachford_rice(z, k)
-        vapor, liquid = split_moles(n, k, psi)
+        if self.duty_w is None:
+            k = {cls: k_value(cls, t_drum, p_pa) for cls in z}
+            psi = rachford_rice(z, k)
+            vapor, liquid = split_moles(n, k, psi)
+        else:
+            t_drum, k, vapor, liquid = self._solve_duty(feed, z, n, p_drum, p_pa)
+            psi = sum(vapor.values()) / n_total if n_total > 0 else 0.0
         n_v, n_l = sum(vapor.values()), sum(liquid.values())
 
         temperature = Temperature(t_drum, "K")
@@ -326,6 +365,102 @@ class FlashDrum(Equipment):
             "duty_w": duty,
         }
         return self.data
+
+    def _solve_duty(self, feed, z, n, p_drum: Pressure, p_pa: float):
+        """
+        Drum temperature (K), K values and species mol/s in (vapour, liquid)
+        at which the heat added from the feed's state equals ``self.duty_w``.
+        """
+        q = self.duty_w
+        t_feed = feed.temperature.to("K").value
+        p_feed = feed.pressure
+        vapor_in = self._feed_vapor(feed, z, n)
+
+        def state(t_k: float):
+            k = {cls: k_value(cls, t_k, p_pa) for cls in z}
+            vapor, liquid = split_moles(n, k, rachford_rice(z, k))
+            return k, vapor, liquid
+
+        def excess(t_k: float) -> float:
+            _, vapor, _ = state(t_k)
+            return heat_to_state(n, vapor_in, t_feed, p_feed, vapor, t_k) - q
+
+        if len(z) == 1:
+            # A pure component: every vapour fraction sits at its boiling point.
+            (cls,) = z
+            try:
+                t_sat = temperature_at_vapor_fraction(z, p_pa, 0.0)
+            except ValueError:
+                t_sat = None
+            if t_sat is not None:
+                q_liquid = heat_to_state(n, vapor_in, t_feed, p_feed, {cls: 0.0}, t_sat)
+                q_vapor = heat_to_state(n, vapor_in, t_feed, p_feed, dict(n), t_sat)
+                if q_liquid <= q <= q_vapor:
+                    share = (q - q_liquid) / (q_vapor - q_liquid) if q_vapor > q_liquid else 0.0
+                    vapor = {cls: n[cls] * share}
+                    liquid = {cls: n[cls] - vapor[cls]}
+                    return t_sat, {cls: k_value(cls, t_sat, p_pa)}, vapor, liquid
+
+        def fail(reason: str):
+            return ValueError(
+                f"{self.name}: no drum temperature gives a duty of {q:.6g} W at {p_pa:.6g} Pa ({reason})."
+            )
+
+        try:
+            f_feed = excess(t_feed)
+        except (ValueError, OverflowError, ZeroDivisionError) as exc:
+            raise fail(str(exc)) from exc
+        if f_feed == 0.0:
+            return (t_feed,) + state(t_feed)
+
+        # Bracket: step away from the feed temperature, doubling, towards the
+        # side where the duty would match (the duty rises with temperature).
+        direction = -1.0 if f_feed > 0.0 else 1.0
+        a, fa = t_feed, f_feed
+        step = 5.0
+        for _ in range(80):
+            b = a + direction * step
+            if b <= 1.0:
+                raise fail("the temperature would fall below 1 K")
+            try:
+                fb = excess(b)
+            except (ValueError, OverflowError, ZeroDivisionError) as exc:
+                if step < 0.01:
+                    raise fail(str(exc)) from exc
+                step /= 4.0
+                continue
+            if fb == 0.0:
+                return (b,) + state(b)
+            if (fb > 0.0) != (fa > 0.0):
+                break
+            a, fa = b, fb
+            step = min(2.0 * step, 50.0)
+        else:
+            raise fail("no bracket found")
+
+        # Regula falsi, Illinois variant, on [a, b] where the sign changes.
+        tolerance = 1e-9 * max(1.0, abs(q), abs(f_feed))
+        side = 0
+        best = min((a, fa), (b, fb), key=lambda pair: abs(pair[1]))
+        for _ in range(200):
+            c = (a * fb - b * fa) / (fb - fa)
+            fc = excess(c)
+            if abs(fc) < abs(best[1]):
+                best = (c, fc)
+            # Temperature keeps 1e-4 K, so the duty cannot be resolved finer than that.
+            if abs(fc) <= tolerance or abs(b - a) <= 1e-6:
+                break
+            if (fc > 0.0) == (fb > 0.0):
+                b, fb = c, fc
+                if side == -1:
+                    fa /= 2.0
+                side = -1
+            else:
+                a, fa = c, fc
+                if side == 1:
+                    fb /= 2.0
+                side = 1
+        return (best[0],) + state(best[0])
 
     def _feed_vapor(self, feed, z, n) -> Dict[type, float]:
         """Species mol/s in the feed's vapour, from its phase (flashed at its own state if two-phase)."""
