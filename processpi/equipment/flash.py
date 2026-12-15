@@ -233,11 +233,51 @@ def feed_vapor_moles(feed, z: Mapping, n: Mapping) -> Dict[type, float]:
         return {cls: 0.0 for cls in n}
     if phase == "gas":
         return dict(n)
+    # A unit that leaves a pure component two-phase (a Valve) keeps the split on
+    # the stream: K is 1 at the boiling point, so a flash cannot recover it.
+    fraction = getattr(feed, "vapor_fraction", None)
+    if fraction is not None and len(z) == 1:
+        return {cls: ni * fraction for cls, ni in n.items()}
     t_feed = feed.temperature.to("K").value
     p_feed = feed.pressure.to("Pa").value
     k_feed = {cls: k_value(cls, t_feed, p_feed) for cls in z}
     vapor, _ = split_moles(n, k_feed, rachford_rice(z, k_feed))
     return vapor
+
+
+def heat_of_feeds(feeds, vapor_out: Mapping, t_out: float) -> float:
+    """
+    Heat added, W (J/s), to bring feeds to one state at t_out with vapor_out
+    (species mol/s) in the vapour. Each feed is (n, vapor_in, t_in, pressure):
+    its species flows (mol/s), how many of them are in its vapour, its
+    temperature (K) and pressure. Each species of each feed is heated or cooled
+    in its feed phase to t_out by its own heat capacity, and the net moles that
+    change phase take up or give off their heat of vaporisation at t_out (ideal
+    mixing, enthalpies independent of pressure). With one feed this is
+    ``heat_to_state``.
+    """
+    species = []
+    for n, _, _, _ in feeds:
+        for cls in n:
+            if cls not in species:
+                species.append(cls)
+    scale = sum(sum(n.values()) for n, _, _, _ in feeds)
+    duty = 0.0
+    for cls in species:
+        v_total = 0.0
+        for n, vapor_in, t_in, pressure in feeds:
+            ni = n.get(cls, 0.0)
+            v_in = vapor_in.get(cls, 0.0)
+            l_in = ni - v_in
+            if l_in > 0:
+                duty += l_in * _sensible_heat(cls, t_in, t_out, pressure, "liquid")
+            if v_in > 0:
+                duty += v_in * _sensible_heat(cls, t_in, t_out, pressure, "gas")
+            v_total += v_in
+        change = vapor_out[cls] - v_total
+        if abs(change) > 1e-12 * scale:
+            duty += change * _latent_heat(cls, t_out)
+    return duty
 
 
 def heat_to_state(n: Mapping, vapor_in: Mapping, t_in: float, pressure: Pressure,
@@ -249,19 +289,107 @@ def heat_to_state(n: Mapping, vapor_in: Mapping, t_in: float, pressure: Pressure
     the moles that change phase take up or give off their heat of vaporisation
     at t_out (ideal mixing, enthalpies independent of pressure).
     """
-    duty = 0.0
-    scale = sum(n.values())
-    for cls, ni in n.items():
-        v_in = vapor_in[cls]
-        l_in = ni - v_in
-        if l_in > 0:
-            duty += l_in * _sensible_heat(cls, t_in, t_out, pressure, "liquid")
-        if v_in > 0:
-            duty += v_in * _sensible_heat(cls, t_in, t_out, pressure, "gas")
-        change = vapor_out[cls] - v_in
-        if abs(change) > 1e-12 * scale:
-            duty += change * _latent_heat(cls, t_out)
-    return duty
+    return heat_of_feeds([(n, vapor_in, t_in, pressure)], vapor_out, t_out)
+
+
+def solve_flash(unit: str, z: Mapping, n: Mapping, feeds, p_pa: float, duty_w: float,
+                t_start: float):
+    """
+    Temperature (K), K values and species mol/s in (vapour, liquid) at which
+    the feeds (see ``heat_of_feeds``), brought together at p_pa, take up the
+    heat duty_w (W). z and n are the combined mole fractions and species mol/s.
+    The duty rises with the temperature, so it is bracketed from t_start
+    outwards (steps of at most 50 K) and solved by regula falsi, Illinois
+    variant. A pure component stays at its boiling point while the duty lies
+    between "all liquid" and "all vapour" there.
+    """
+    q = duty_w
+
+    def state(t_k: float):
+        k = {cls: k_value(cls, t_k, p_pa) for cls in z}
+        vapor, liquid = split_moles(n, k, rachford_rice(z, k))
+        return k, vapor, liquid
+
+    def excess(t_k: float) -> float:
+        _, vapor, _ = state(t_k)
+        return heat_of_feeds(feeds, vapor, t_k) - q
+
+    if len(z) == 1:
+        # A pure component: every vapour fraction sits at its boiling point.
+        (cls,) = z
+        try:
+            t_sat = temperature_at_vapor_fraction(z, p_pa, 0.0)
+        except ValueError:
+            t_sat = None
+        if t_sat is not None:
+            q_liquid = heat_of_feeds(feeds, {cls: 0.0}, t_sat)
+            q_vapor = heat_of_feeds(feeds, dict(n), t_sat)
+            if q_liquid <= q <= q_vapor:
+                share = (q - q_liquid) / (q_vapor - q_liquid) if q_vapor > q_liquid else 0.0
+                vapor = {cls: n[cls] * share}
+                liquid = {cls: n[cls] - vapor[cls]}
+                return t_sat, {cls: k_value(cls, t_sat, p_pa)}, vapor, liquid
+
+    def fail(reason: str):
+        return ValueError(
+            f"{unit}: no temperature gives a duty of {q:.6g} W at {p_pa:.6g} Pa ({reason})."
+        )
+
+    try:
+        f_feed = excess(t_start)
+    except (ValueError, OverflowError, ZeroDivisionError) as exc:
+        raise fail(str(exc)) from exc
+    if f_feed == 0.0:
+        return (t_start,) + state(t_start)
+
+    # Bracket: step away from t_start, doubling, towards the
+    # side where the duty would match (the duty rises with temperature).
+    direction = -1.0 if f_feed > 0.0 else 1.0
+    a, fa = t_start, f_feed
+    step = 5.0
+    for _ in range(80):
+        b = a + direction * step
+        if b <= 1.0:
+            raise fail("the temperature would fall below 1 K")
+        try:
+            fb = excess(b)
+        except (ValueError, OverflowError, ZeroDivisionError) as exc:
+            if step < 0.01:
+                raise fail(str(exc)) from exc
+            step /= 4.0
+            continue
+        if fb == 0.0:
+            return (b,) + state(b)
+        if (fb > 0.0) != (fa > 0.0):
+            break
+        a, fa = b, fb
+        step = min(2.0 * step, 50.0)
+    else:
+        raise fail("no bracket found")
+
+    # Regula falsi, Illinois variant, on [a, b] where the sign changes.
+    tolerance = 1e-9 * max(1.0, abs(q), abs(f_feed))
+    side = 0
+    best = min((a, fa), (b, fb), key=lambda pair: abs(pair[1]))
+    for _ in range(200):
+        c = (a * fb - b * fa) / (fb - fa)
+        fc = excess(c)
+        if abs(fc) < abs(best[1]):
+            best = (c, fc)
+        # Temperature keeps 1e-4 K, so the duty cannot be resolved finer than that.
+        if abs(fc) <= tolerance or abs(b - a) <= 1e-6:
+            break
+        if (fc > 0.0) == (fb > 0.0):
+            b, fb = c, fc
+            if side == -1:
+                fa /= 2.0
+            side = -1
+        else:
+            a, fa = c, fc
+            if side == 1:
+                fb /= 2.0
+            side = 1
+    return (best[0],) + state(best[0])
 
 
 class FlashDrum(Equipment):
@@ -332,6 +460,13 @@ class FlashDrum(Equipment):
             k = {cls: k_value(cls, t_drum, p_pa) for cls in z}
             psi = rachford_rice(z, k)
             vapor, liquid = split_moles(n, k, psi)
+            if len(z) == 1 and self._at_boiling_point(z, t_drum, p_pa):
+                # At a pure component's boiling point every split is in
+                # equilibrium (K = 1), so the temperature does not fix it: keep
+                # the split the feed brings (a Valve's two-phase outlet, say).
+                vapor = self._feed_vapor(feed, z, n)
+                liquid = {cls: n[cls] - vapor[cls] for cls in n}
+                psi = sum(vapor.values()) / n_total if n_total > 0 else 0.0
         else:
             t_drum, k, vapor, liquid = self._solve_duty(feed, z, n, p_drum, p_pa)
             psi = sum(vapor.values()) / n_total if n_total > 0 else 0.0
@@ -371,96 +506,18 @@ class FlashDrum(Equipment):
         Drum temperature (K), K values and species mol/s in (vapour, liquid)
         at which the heat added from the feed's state equals ``self.duty_w``.
         """
-        q = self.duty_w
         t_feed = feed.temperature.to("K").value
-        p_feed = feed.pressure
-        vapor_in = self._feed_vapor(feed, z, n)
+        feeds = [(n, self._feed_vapor(feed, z, n), t_feed, feed.pressure)]
+        return solve_flash(self.name, z, n, feeds, p_pa, self.duty_w, t_feed)
 
-        def state(t_k: float):
-            k = {cls: k_value(cls, t_k, p_pa) for cls in z}
-            vapor, liquid = split_moles(n, k, rachford_rice(z, k))
-            return k, vapor, liquid
-
-        def excess(t_k: float) -> float:
-            _, vapor, _ = state(t_k)
-            return heat_to_state(n, vapor_in, t_feed, p_feed, vapor, t_k) - q
-
-        if len(z) == 1:
-            # A pure component: every vapour fraction sits at its boiling point.
-            (cls,) = z
-            try:
-                t_sat = temperature_at_vapor_fraction(z, p_pa, 0.0)
-            except ValueError:
-                t_sat = None
-            if t_sat is not None:
-                q_liquid = heat_to_state(n, vapor_in, t_feed, p_feed, {cls: 0.0}, t_sat)
-                q_vapor = heat_to_state(n, vapor_in, t_feed, p_feed, dict(n), t_sat)
-                if q_liquid <= q <= q_vapor:
-                    share = (q - q_liquid) / (q_vapor - q_liquid) if q_vapor > q_liquid else 0.0
-                    vapor = {cls: n[cls] * share}
-                    liquid = {cls: n[cls] - vapor[cls]}
-                    return t_sat, {cls: k_value(cls, t_sat, p_pa)}, vapor, liquid
-
-        def fail(reason: str):
-            return ValueError(
-                f"{self.name}: no drum temperature gives a duty of {q:.6g} W at {p_pa:.6g} Pa ({reason})."
-            )
-
+    @staticmethod
+    def _at_boiling_point(z, t_k: float, p_pa: float) -> bool:
+        """True when a pure component's temperature is its boiling point at p_pa, to 1e-3 K."""
         try:
-            f_feed = excess(t_feed)
-        except (ValueError, OverflowError, ZeroDivisionError) as exc:
-            raise fail(str(exc)) from exc
-        if f_feed == 0.0:
-            return (t_feed,) + state(t_feed)
-
-        # Bracket: step away from the feed temperature, doubling, towards the
-        # side where the duty would match (the duty rises with temperature).
-        direction = -1.0 if f_feed > 0.0 else 1.0
-        a, fa = t_feed, f_feed
-        step = 5.0
-        for _ in range(80):
-            b = a + direction * step
-            if b <= 1.0:
-                raise fail("the temperature would fall below 1 K")
-            try:
-                fb = excess(b)
-            except (ValueError, OverflowError, ZeroDivisionError) as exc:
-                if step < 0.01:
-                    raise fail(str(exc)) from exc
-                step /= 4.0
-                continue
-            if fb == 0.0:
-                return (b,) + state(b)
-            if (fb > 0.0) != (fa > 0.0):
-                break
-            a, fa = b, fb
-            step = min(2.0 * step, 50.0)
-        else:
-            raise fail("no bracket found")
-
-        # Regula falsi, Illinois variant, on [a, b] where the sign changes.
-        tolerance = 1e-9 * max(1.0, abs(q), abs(f_feed))
-        side = 0
-        best = min((a, fa), (b, fb), key=lambda pair: abs(pair[1]))
-        for _ in range(200):
-            c = (a * fb - b * fa) / (fb - fa)
-            fc = excess(c)
-            if abs(fc) < abs(best[1]):
-                best = (c, fc)
-            # Temperature keeps 1e-4 K, so the duty cannot be resolved finer than that.
-            if abs(fc) <= tolerance or abs(b - a) <= 1e-6:
-                break
-            if (fc > 0.0) == (fb > 0.0):
-                b, fb = c, fc
-                if side == -1:
-                    fa /= 2.0
-                side = -1
-            else:
-                a, fa = c, fc
-                if side == 1:
-                    fb /= 2.0
-                side = 1
-        return (best[0],) + state(best[0])
+            t_sat = temperature_at_vapor_fraction(z, p_pa, 0.0)
+        except ValueError:
+            return False
+        return abs(t_k - t_sat) <= 1e-3
 
     def _feed_vapor(self, feed, z, n) -> Dict[type, float]:
         """Species mol/s in the feed's vapour, from its phase (flashed at its own state if two-phase)."""
