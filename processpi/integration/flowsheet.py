@@ -190,6 +190,9 @@ class Flowsheet:
             raise ValueError(f"method must be 'wegstein' or 'direct', not {method!r}.")
         blocks = plan(self.equipment, self.connections, tear_streams)
         loops = []
+        # The order the units ran in: {"unit": name}, or
+        # {"loop": [names in pass order], "tear_streams": [names]} for a recycle loop.
+        self.run_order: List[Dict] = []
         if not any(kind == "loop" for kind, *_ in blocks):
             # No recycle: the order flowsheets have always run in.
             name_to_unit = {u.name: u for u in self.equipment}
@@ -197,13 +200,17 @@ class Flowsheet:
                 unit = name_to_unit[uname]
                 self._announce(unit)
                 unit.data = unit.simulate()
+                self.run_order.append({"unit": unit.name})
         else:
             for kind, *rest in blocks:
                 if kind == "unit":
                     self._announce(rest[0])
                     rest[0].data = rest[0].simulate()
+                    self.run_order.append({"unit": rest[0].name})
                 else:
                     order, tears = rest
+                    self.run_order.append({"loop": [u.name for u in order],
+                                           "tear_streams": [c["stream"].name for c in tears]})
                     report = solve_loop(order, tears, max_iterations, tolerance, method,
                                         q_min, q_max, self._announce)
                     loops.append(report)
@@ -276,6 +283,10 @@ class Flowsheet:
 
     def print_stream_table(self) -> None:
         """Print the stream table: T in C, P in bar, flows in kg/s and mol/s, mole or mass fractions."""
+        print(self.format_stream_table())
+
+    def format_stream_table(self) -> str:
+        """The stream table as text, as print_stream_table() prints it."""
         def num(value, unit, fmt):
             # .value is always in the base unit; the converted number is original_value.
             return "-" if value is None else format(value.to(unit).original_value, fmt)
@@ -305,11 +316,9 @@ class Flowsheet:
             )
 
         header = line(titles) + "  Composition"
-        print(f"Flowsheet: {self.name}")
-        print(header)
-        print("-" * len(header))
-        for cells, comp in rows:
-            print(f"{line(cells)}  {comp}")
+        lines = [f"Flowsheet: {self.name}", header, "-" * len(header)]
+        lines += [f"{line(cells)}  {comp}" for cells, comp in rows]
+        return "\n".join(lines)
 
     def summary(self):
         print(f"\nFlowsheet: {self.name}")
