@@ -132,6 +132,123 @@ Vapour 1.4170 kg/s, liquid 7.0956 kg/s. Run the other way, a duty of
 2426.9 kW on the 25 C feed of the first example gives back its 95 C drum and
 vapour fraction 0.4238.
 
+## Pump and Compressor
+
+`Pump(name, outlet_pressure=None, pressure_rise=None, efficiency=...)` and
+`Compressor(name, outlet_pressure=None, pressure_ratio=None, efficiency=...)`
+raise the pressure of a stream: inlet `in`, outlet `out`. Give the outlet
+pressure or the rise (pump) or ratio (compressor), and the efficiency.
+
+- Both are adiabatic. The efficiency is the isentropic one, (dH)_S / dH,
+  Perry's Chemical Engineers' Handbook, 8th ed., Eq. (4-167), p. 4-16, and
+  all the shaft work goes into the fluid. It has no default: Perry gives
+  ranges, not one value. Mechanical and driver losses are not included.
+- The outlet keeps the inlet's mass flow and composition. A pressure drop
+  (outlet below inlet) raises `ValueError`.
+
+**Pump** (a single-phase liquid; a gas raises `ValueError`):
+
+- Hydraulic power Q dP, Q the volumetric flow at the inlet (Perry's
+  Eq. (10-52), p. 10-27, and the isentropic work V dP of Eq. (4-168),
+  p. 4-17). Shaft power: hydraulic power / efficiency (Eq. (10-55)).
+- Head in metres of liquid: dP / (rho g0), g0 = 9.80665 m/s2.
+- Outlet temperature from Perry's Eq. (4-169), p. 4-17, dH = Cp dT +
+  V (1 - beta T) dP, with Cp, V and the volume expansivity beta at the
+  inlet: dT = V dP (1/efficiency - 1 + beta T1) / Cp. beta comes from the
+  slope of the liquid's density correlation, so the temperature rise is as
+  good as that slope. Against CoolProp, 1 to 11 bar at efficiency 0.7: 3.2 %
+  low for benzene at 25 C, under 1 % off for toluene at 60 C and water at
+  50 C, 6.5 % high for water at 25 C.
+
+**Compressor** (a gas whose components have ideal-gas heat capacity data; a
+liquid raises `ValueError`):
+
+- Ideal gas with the components' temperature-dependent ideal-gas Cp
+  (pure, or a `Mixture`). The isentropic outlet temperature T2s solves
+  integral(Cp/T dT, T1, T2s) = R ln(P2/P1) (Perry p. 4-7); with a constant
+  Cp this is Perry's Eq. (10-76), p. 10-45, T2s = T1 (P2/P1)^((k-1)/k).
+- Power = m dH with dH = integral(Cp dT, T1, T2s) / efficiency; the
+  outlet temperature T2 is where integral(Cp dT, T1, T2) = dH.
+- A warning says when the outlet would condense at its own temperature and
+  pressure.
+
+### Example: compressing a gas and knocking out the condensate
+
+Nitrogen with 10 % benzene (mole), 100 mol/s at 40 C and 1 atm, is compressed
+to 5 atm and cooled back to 40 C in a flash drum. A 50/50 benzene/toluene
+liquid is pumped from 1 to 3 atm.
+
+```python
+from processpi.components import Benzene, Mixture, Nitrogen, Toluene
+from processpi.equipment import Compressor, FlashDrum, Pump
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(40, "C"), Pressure(1, "atm")
+gas = MaterialStream(
+    "gas",
+    component=Mixture({Nitrogen: 0.9, Benzene: 0.1}, temperature=t, pressure=p, phase="gas"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="gas",
+)
+compressed, vapor, liquid = MaterialStream("compressed"), MaterialStream("vapor"), MaterialStream("liquid")
+
+compressor = Compressor("K-101", outlet_pressure=Pressure(5, "atm"), efficiency=0.75)
+drum = FlashDrum("V-101", temperature=Temperature(40, "C"))   # P: the compressor's outlet
+
+fs = Flowsheet("Compression and knock-out")
+fs.connect(gas, compressor, "in")
+fs.connect(compressed, compressor, "out", drum, "in")
+drum.connect_outlet("vapor", vapor)
+drum.connect_outlet("liquid", liquid)
+fs.run()
+fs.print_stream_table()
+
+t, p = Temperature(25, "C"), Pressure(1, "atm")
+feed = MaterialStream(
+    "feed",
+    component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=t, pressure=p, phase="liquid"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid",
+)
+pump = Pump("P-101", outlet_pressure=Pressure(3, "atm"), efficiency=0.6)
+pump.connect_inlet("in", feed)
+pump.connect_outlet("out", MaterialStream("pumped"))
+pump.simulate()
+```
+
+```
+Flowsheet: Compression and knock-out
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+gas           -               K-101:in        gas         40.00   1.0132     3.3023        100  Nitrogen 0.9000, Benzene 0.1000
+compressed    K-101:out       V-101:in        gas        219.13   5.0663     3.3023        100  Nitrogen 0.9000, Benzene 0.1000
+vapor         V-101:vapor     -               gas         40.00   5.0663     2.8753     94.534  Nitrogen 0.9520, Benzene 0.0480
+liquid        V-101:liquid    -               liquid      40.00   5.0663    0.42696     5.4659  Benzene 1.0000
+```
+
+| `compressor.data` key | Value |
+|---|---|
+| `isentropic_outlet_temperature` | 449.77 K (176.62 C) |
+| `outlet_temperature` | 492.28 K (219.13 C) |
+| `pressure_ratio` | 5.0 |
+| `heat_capacity_ratio` | 1.3126 (k = Cp/Cv at the inlet) |
+| `isentropic_head_j_kg` | 153437 J/kg |
+| `isentropic_power_w` | 506.7 kW |
+| `shaft_power_w` | 675.6 kW |
+
+The drum condenses 55 % of the benzene (`drum.data["duty_w"]`: -855.9 kW to
+cool and condense).
+
+| `pump.data` key | Value |
+|---|---|
+| `volumetric_flow` | 0.009806 m3/s |
+| `pressure_rise` | 202650 Pa |
+| `head_m` | 23.81 m |
+| `hydraulic_power_w` | 1987.3 W |
+| `shaft_power_w` | 3312.1 W |
+| `temperature_rise_k` | 0.1349 K |
+| `expansivity_per_k` | 0.001099 1/K |
+
 ## Recycle loops
 
 `Flowsheet.run()` groups the units into loops and tears one stream in each
