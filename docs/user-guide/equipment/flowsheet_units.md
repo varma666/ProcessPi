@@ -72,9 +72,9 @@ pressure, composition and phase.
 
 ## FlashDrum
 
-`FlashDrum(name, temperature=None, pressure=None)`: inlet `in`, outlets
-`vapor` and `liquid`. The drum temperature and pressure default to the
-feed's.
+`FlashDrum(name, temperature=None, pressure=None, duty_w=None, adiabatic=False)`:
+inlet `in`, outlets `vapor` and `liquid`. The drum temperature and pressure
+default to the feed's.
 
 - Equilibrium by Raoult's law, K = Psat(T) / P, as the distillation column
   uses. A component above its critical temperature goes to the vapour.
@@ -84,6 +84,53 @@ feed's.
   point as vapour only; the other outlet carries zero flow.
 - `data["duty_w"]` is the heat added, in W, to bring the feed to the drum's
   state (negative when heat is removed), with ideal mixing.
+
+### Adiabatic flash and a given duty
+
+Give `duty_w` (heat added, W; negative removes heat; a `HeatFlow` also works)
+or `adiabatic=True` (the same as `duty_w=0`) instead of `temperature`, and the
+drum temperature is solved from the same energy balance. With a duty of zero
+this is Perry's adiabatic flash (8th ed., p. 13-16, Eq. 13-17). A pure
+component stays at its boiling point while the duty is between "all liquid"
+and "all vapour" there, with the vapour share the duty pays for.
+
+The benzene/toluene liquid of the first example, now hot and under pressure
+(125 C, 3 atm, below its 134.4 C bubble point there), let down into a drum at
+1 atm:
+
+```python
+from processpi.components import Benzene, Mixture, Toluene
+from processpi.equipment import FlashDrum
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(125, "C"), Pressure(3, "atm")
+feed = MaterialStream(
+    "feed",
+    component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=t, pressure=p, phase="liquid"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid",
+)
+vapor, liquid = MaterialStream("vapor"), MaterialStream("liquid")
+
+drum = FlashDrum("V-102", pressure=Pressure(1, "atm"), adiabatic=True)
+drum.connect_inlet("in", feed)
+drum.connect_outlet("vapor", vapor)
+drum.connect_outlet("liquid", liquid)
+data = drum.simulate()
+```
+
+| `drum.data` key | Value |
+|---|---|
+| `temperature` | 93.26 C |
+| `vapor_fraction` | 0.1716 |
+| `k_values` | Benzene 1.4734, Toluene 0.5928 |
+| `vapor_composition` | Benzene 0.6813, Toluene 0.3187 |
+| `liquid_composition` | Benzene 0.4624, Toluene 0.5376 |
+| `duty_w` | -12.5 W (zero to the 1e-4 K a `Temperature` keeps) |
+
+Vapour 1.4170 kg/s, liquid 7.0956 kg/s. Run the other way, a duty of
+2426.9 kW on the 25 C feed of the first example gives back its 95 C drum and
+vapour fraction 0.4238.
 
 ## Recycle loops
 
