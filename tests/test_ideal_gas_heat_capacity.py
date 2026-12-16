@@ -76,6 +76,25 @@ def test_argon_is_a_monatomic_ideal_gas():
         assert _cp(Argon, t) == pytest.approx(20786 / 39.948, rel=1e-4)
 
 
+# Table 2-155 (polynomial), the compounds Table 2-156 has no row for; the base
+# class evaluates the polynomial. (class, Tmin K, Cp at Tmin, Tmax K, Cp at Tmax),
+# J/(kmol K), as printed.
+PERRY_POLYNOMIAL_ROWS = [
+    (components.Helium, 100, 0.2079e5, 1500, 0.2079e5),       # no. 157, p. 2-175
+    (components.Neon, 100, 0.2079e5, 1500, 0.2079e5),         # no. 247, p. 2-175
+    (components.NitricOxide, 100, 0.3217e5, 1500, 0.3586e5),  # no. 253, p. 2-175
+]
+
+
+@pytest.mark.parametrize("cls, tmin, cp_tmin, tmax, cp_tmax", PERRY_POLYNOMIAL_ROWS,
+                         ids=[r[0].__name__ for r in PERRY_POLYNOMIAL_ROWS])
+def test_polynomial_gas_cp_reproduces_perry_at_tmin_and_tmax(cls, tmin, cp_tmin, tmax, cp_tmax):
+    assert _cp_molar(cls, tmin) == pytest.approx(cp_tmin, rel=5e-4)
+    assert _cp_molar(cls, tmax) == pytest.approx(cp_tmax, rel=5e-4)
+    # With no phase given, 1 atm and these temperatures are gas, and the same Cp.
+    assert _cp_molar(cls, tmax, phase=None) == pytest.approx(cp_tmax, rel=5e-4)
+
+
 def test_benzene_and_water_vapour_at_400_k():
     # Before: 2072 and 4262 J/(kg K) from the liquid correlations.
     # Benzene: 1.1360E5 J/(kmol K) / 78.114 = 1454.3 J/(kg K).
