@@ -15,7 +15,7 @@ The module supports:
 - Preliminary 2:1 ellipsoidal, hemispherical and flat-head sizing.
 - Volume and volume-check calculations.
 - Nozzle / manhole storage.
-- Hydrotest pressure.
+- Hydrotest pressure, UG-99(b) with the stress ratio for ASME.
 - Estimated external area and weight.
 - CalculationBase compatibility.
 
@@ -871,7 +871,12 @@ class PressureVesselResults:
             f"Shell thickness req : {fmt('shell_required_thickness', 'mm')}",
             f"Head thickness req  : {fmt('head_required_thickness', 'mm')}",
             f"Selected thickness  : {fmt('selected_thickness', 'mm')}",
-            f"Hydrotest pressure  : {fmt('hydrotest_pressure', 'bar')}",
+            f"Hydrotest pressure  : {fmt('hydrotest_pressure', 'bar')}"
+            + (
+                f" (stress ratio {d['hydrotest_stress_ratio']:.4g})"
+                if d.get("hydrotest_stress_ratio") is not None
+                else ""
+            ),
             f"Internal volume     : {fmt('internal_volume', 'm3')}",
             f"Estimated weight    : {d.get('estimated_weight_kg', 0.0):.0f} kg",
         ]
@@ -1051,6 +1056,24 @@ class PressureVessel(CalculationBase):
             std,
         )
 
+        test_temperature = inputs.get(
+            "test_temperature",
+            Temperature(20, "C"),
+        )
+
+        if not isinstance(test_temperature, Temperature):
+            raise TypeError(
+                "test_temperature must be a Temperature object."
+            )
+
+        if std == "ASME":
+            # UG-99(b) needs the stress value at the test temperature.
+            get_allowable_stress(
+                material_key,
+                test_temperature,
+                std,
+            )
+
         head_type = str(
             inputs.get(
                 "head_type",
@@ -1153,6 +1176,14 @@ class PressureVessel(CalculationBase):
             Temperature(20, "C"),
         )
 
+    @property
+    def test_temperature(self) -> Temperature:
+        """Metal temperature during the hydrostatic test (default 20 C)."""
+        return self.inputs.get(
+            "test_temperature",
+            Temperature(20, "C"),
+        )
+
     # ------------------------------------------------------------------------
     # ATTACHMENTS
     # ------------------------------------------------------------------------
@@ -1227,6 +1258,49 @@ class PressureVessel(CalculationBase):
             self.design_temperature,
             self.std,
         )
+
+    def hydrotest_stress_ratio(self) -> Dict[str, Any]:
+        """
+        Stress ratio of the UG-99(b) standard hydrostatic test.
+
+        UG-99(b): test pressure = 1.3 x MAWP x LSR, where the stress ratio
+        of a material is its allowable stress S at the test temperature over
+        S at the design temperature, and LSR is the lowest ratio of the
+        pressure-boundary materials. A vessel here has one material, so LSR
+        is that material's ratio. A ratio below one is not used (46 CFR
+        54.10-10(b), which restates UG-99(b)).
+
+        Only applied for ``std="ASME"``; for IS 2825 the ratio is reported
+        as None and the test pressure stays 1.3 x design pressure.
+        """
+
+        if self.std != "ASME":
+            return {
+                "ratio": None,
+                "allowable_stress_test": None,
+                "allowable_stress_design": self.allowable_stress(),
+                "test_temperature": self.test_temperature,
+            }
+
+        stress_design = self.allowable_stress()
+        stress_test = get_allowable_stress(
+            self.material,
+            self.test_temperature,
+            self.std,
+        )
+
+        ratio = max(
+            1.0,
+            _value(stress_test, "allowable stress", "psi")
+            / _value(stress_design, "allowable stress", "psi"),
+        )
+
+        return {
+            "ratio": ratio,
+            "allowable_stress_test": stress_test,
+            "allowable_stress_design": stress_design,
+            "test_temperature": self.test_temperature,
+        }
 
     # ------------------------------------------------------------------------
     # SHELL THICKNESS
@@ -1958,17 +2032,25 @@ class PressureVessel(CalculationBase):
         pressure_bar = pressure / 100000.0
         pressure_psi = pressure / 6894.757293168
 
+        # UG-99(b): 1.3 x pressure x lowest stress ratio (S test / S design).
+        # MAWP is not calculated in this module, so the design pressure is
+        # used for it, as before.
+        hydrotest = self.hydrotest_stress_ratio()
+        hydrotest_factor = 1.3 * (
+            hydrotest["ratio"] if hydrotest["ratio"] is not None else 1.0
+        )
+
         hydrotest_pressure = Pressure(
-            1.3 * pressure,
+            hydrotest_factor * pressure,
             "Pa",
         )
 
         hydrotest_pressure_bar = (
-            1.3 * pressure_bar
+            hydrotest_factor * pressure_bar
         )
 
         hydrotest_pressure_psi = (
-            1.3 * pressure_psi
+            hydrotest_factor * pressure_psi
         )
 
         diameter_m = _value(
@@ -2145,6 +2227,12 @@ class PressureVessel(CalculationBase):
                 "Nozzle and manhole reinforcement calculations are not included."
             )
 
+        if self.std != "ASME":
+            warnings.append(
+                "Hydrotest pressure is 1.3 x design pressure; the IS 2825 "
+                "test-pressure rule is not evaluated."
+            )
+
         ug27_validity = None
         if self.vessel_type != "spherical" and self.std == "ASME":
             ug27_validity = self.ug27_cylinder_validity()
@@ -2280,6 +2368,9 @@ class PressureVessel(CalculationBase):
             "hydrotest_pressure": hydrotest_pressure,
             "hydrotest_pressure_bar": hydrotest_pressure_bar,
             "hydrotest_pressure_psi": hydrotest_pressure_psi,
+            "hydrotest_test_temperature": hydrotest["test_temperature"],
+            "hydrotest_stress_ratio": hydrotest["ratio"],
+            "hydrotest_allowable_stress_test": hydrotest["allowable_stress_test"],
 
             "nozzles": self.nozzles.copy(),
             "manholes": self.manholes.copy(),
