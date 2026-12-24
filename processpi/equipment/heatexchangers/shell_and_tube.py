@@ -58,6 +58,13 @@ _DITTUS_BOELTER_N_COOLED = 0.3
 # shell- and tube-side pressure drops (Kern 1950).
 _SIEDER_TATE_EXPONENT = 0.14
 
+# The wall temperature and the film coefficients are solved together in
+# `_regenerate_geometry_state` (the shell-side coefficient carries the wall
+# viscosity). The correction is weak, so the iteration settles in a few steps;
+# the limit only guards against a property model that does not.
+_WALL_TEMPERATURE_TOLERANCE_K = 1e-9
+_WALL_TEMPERATURE_MAX_ITERATIONS = 50
+
 # Tube-side laminar/turbulent switch for the friction factor, the value the code
 # has always used; Kern (1950) takes tube flow as laminar below Re = 2100.
 _TUBE_LAMINAR_RE = 2100.0
@@ -818,6 +825,14 @@ class ShellAndTubeHX(HeatExchanger):
         )
         return tube, shell
 
+    def _wall_temperature(self, h_t: float, h_s: float, tube: Dict[str, float], shell: Dict[str, float]) -> float:
+        """Tube wall temperature [K] for the Sieder-Tate mu_w: between the two
+        bulk temperatures the properties are at, nearer the side with the
+        larger film coefficient."""
+        t_tube_k = tube.get("t_props_k", tube["t_k"])
+        t_shell_k = shell.get("t_props_k", shell["t_k"])
+        return (h_t * t_tube_k + h_s * t_shell_k) / max(h_t + h_s, 1e-12)
+
     def _hot_cold_props(self, tube: Dict[str, float], shell: Dict[str, float]) -> Tuple[Dict[str, float], Dict[str, float]]:
         """Inverse of `_side_props`: return (hot, cold) from a (tube, shell) pair."""
         return (tube, shell) if self._tube_side == "hot" else (shell, tube)
@@ -1173,10 +1188,33 @@ class ShellAndTubeHX(HeatExchanger):
         geometry["tube_count"] = tube_count
         geometry["shell_diameter"] = shell_diameter
         geometry = self._regenerate_geometry(geometry, tube_passes, tube)
-        dimless = self._calculate_dimensionless(geometry, tube, shell, v_tube, v_shell)
-        h_t, h_s = self._calculate_htc(dimless, geometry, tube, shell)
-        if self.method == "bell_delaware" and self._shell_side_is_single_phase():
-            h_s, dimless["bell"] = self._bell_delaware_shell(shell, geometry, dimless["phi_s"])
+
+        def _films():
+            dimless = self._calculate_dimensionless(geometry, tube, shell, v_tube, v_shell)
+            h_t, h_s = self._calculate_htc(dimless, geometry, tube, shell)
+            if self.method == "bell_delaware" and self._shell_side_is_single_phase():
+                h_s, dimless["bell"] = self._bell_delaware_shell(shell, geometry, dimless["phi_s"])
+            return dimless, h_t, h_s
+
+        # The Sieder-Tate mu_w is the viscosity at the wall temperature of THIS
+        # geometry, and that temperature follows from this geometry's own film
+        # coefficients, which in turn carry phi = (mu/mu_w)^0.14. The wall
+        # temperature used here was the one left by the previous pass (another
+        # geometry), so the same exchanger got a different U depending on the
+        # pass before it. Solve the two together, always from the same start
+        # (midway between the two bulk temperatures), so that a geometry has
+        # one U whatever the path to it.
+        self._estimated_wall_temperature_k = 0.5 * (
+            tube.get("t_props_k", tube["t_k"]) + shell.get("t_props_k", shell["t_k"])
+        )
+        dimless, h_t, h_s = _films()
+        for _ in range(_WALL_TEMPERATURE_MAX_ITERATIONS):
+            t_wall = self._wall_temperature(h_t, h_s, tube, shell)
+            settled = abs(t_wall - self._estimated_wall_temperature_k) < _WALL_TEMPERATURE_TOLERANCE_K
+            self._estimated_wall_temperature_k = t_wall
+            if settled:
+                break
+            dimless, h_t, h_s = _films()
         return {
             "geometry": geometry,
             "v_tube": v_tube,
@@ -1650,12 +1688,9 @@ class ShellAndTubeHX(HeatExchanger):
             # PRESSURE DROP
             # ======================================================
     
-            # The wall lies between the two bulk temperatures the properties
-            # are at, nearer the side with the larger film coefficient.
-            t_tube_k = tube.get("t_props_k", tube["t_k"])
-            t_shell_k = shell.get("t_props_k", shell["t_k"])
-            h_sum = max(h_t + h_s, 1e-12)
-            self._estimated_wall_temperature_k = (h_t * t_tube_k + h_s * t_shell_k) / h_sum
+            # The wall temperature of this pass's geometry, the one its film
+            # coefficients were solved with in `_regenerate_geometry_state`.
+            self._estimated_wall_temperature_k = self._wall_temperature(h_t, h_s, tube, shell)
 
             tube_dp, shell_dp = (
                 self._calculate_pressure_drop(
@@ -1880,6 +1915,11 @@ class ShellAndTubeHX(HeatExchanger):
                     selection_reason = "largest-area candidate because no cycle candidate covered its required area"
 
                 state.update({k: v for k, v in chosen.items() if k != "pass_warnings"})
+                # The pressure drops and the reported mu_w that follow belong to
+                # the pass settled on, not to the last pass of the cycle.
+                self._estimated_wall_temperature_k = self._wall_temperature(
+                    chosen["h_t"], chosen["h_s"], tube, shell
+                )
                 self._warnings = list(chosen["pass_warnings"])
                 state["converged"] = True
                 counts = sorted({p["geometry"]["tube_count"] for p in cycle})
