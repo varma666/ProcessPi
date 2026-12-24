@@ -565,6 +565,139 @@ for. In this model a component above its critical temperature (hydrogen and
 methane here) does not dissolve: sent to a liquid outlet, it leaves that
 outlet two-phase.
 
+## PipeSegment
+
+`PipeSegment(name, pipe=None, nominal_diameter=None, schedule=None, internal_diameter=None, length=None, material=None, fittings=None, elevation_change=None)`
+is the line between two units: inlet `in`, outlet `out`. The outlet is the
+inlet at a lower pressure, the inlet pressure less the line's pressure drop.
+
+- Describe the line with a `processpi.pipelines.Pipe`, or with the keywords a
+  `Pipe` takes (not both): `nominal_diameter` with `schedule` (default
+  `"STD"`), or `internal_diameter`; `length`; `material` (default `"CS"`).
+  `fittings` is a list of `processpi.pipelines.Fitting`. The unit rates a
+  line of a given size: a pipe without a diameter is refused (size it with
+  `PipelineEngine` first).
+- The unit has no hydraulics of its own. `simulate()` gives the line and the
+  stream's mass flow, density and viscosity (at the stream's temperature,
+  pressure and phase) to `PipelineEngine` as a single pipe and reads the
+  result back. The friction factor, the fitting losses (the higher of the K
+  and Le/D methods for each fitting) and the roughness of the material are
+  the pipeline module's, so the pressure drop is the one `PipelineEngine`
+  gives for the same line and fluid. The engine's `PipelineResults` is kept
+  as `line.pipeline_results`.
+- It is called `PipeSegment`, not `Pipe`, because it takes a
+  `processpi.pipelines.Pipe` as its input; that class is unchanged.
+- The outlet keeps the inlet's flow, composition and phase. Enthalpies in the
+  package do not depend on pressure and the line exchanges no heat, so it
+  also keeps the temperature, as a single-phase `Valve` outlet does.
+- Single phase only: a two-phase inlet raises `ValueError`. A drop as large
+  as the inlet pressure raises `ValueError` too.
+- **Gas.** The pipeline engine takes the density as constant; the unit gives
+  it the density at the inlet. Crane Technical Paper No. 410M, p. 1-7, allows
+  that when the calculated drop is "less than about 10% of the inlet
+  pressure" (Perry's 8th ed., p. 6-22: a flow counts as compressible when
+  the density varies by more than 5 to 10 percent). Above 10 % the unit
+  warns. The result is on the low side: for nitrogen in a straight 4 in
+  line, against the isothermal equation of Perry's, Eq. (6-114), p. 6-23, it
+  is 3 % low at a drop of 5.6 % of the inlet pressure, 6 % low at 9.7 % and
+  26 % low at 34 %.
+- **Flashing.** A liquid whose outlet pressure is below its bubble pressure
+  would flash in the line. That is not modelled: the unit warns and the
+  outlet stays a liquid at the single-phase pressure drop.
+- **Elevation.** `elevation_change` is the outlet's elevation less the
+  inlet's: a `Length` for a rise, or a number in metres (negative for a
+  falling line). A rise adds the static head rho g dz. For a falling line
+  the pipeline engine gives no credit for the head gained (its elevation
+  term is zero), so the unit does the same and warns. Without
+  `elevation_change`, the elevations of the pipe's own nodes are used, and a
+  pipe without nodes is level.
+- `data` has `inlet_pressure`, `pressure` (outlet), `pressure_drop` and its
+  parts `friction_pressure_drop`, `fittings_pressure_drop` and
+  `elevation_pressure_drop`, `pressure_drop_ratio` (drop over inlet
+  pressure), `head_loss_m`, `temperature`, `phase`, `mass_flow`,
+  `volumetric_flow`, `density`, `viscosity`, `velocity`, `reynolds_number`,
+  `friction_factor` (Darcy), `internal_diameter`, `nominal_diameter`,
+  `length`, `elevation_change_m`, `fitting_losses` (the engine's entry for
+  each fitting: both losses and the method counted) and `warnings` (the
+  texts of the warnings of the run, the engine's included).
+
+### Example: a line between a pump and a flash drum
+
+A 50/50 benzene/toluene liquid, 100 mol/s at 25 C and 1 atm, is pumped to
+5 atm and sent through 150 m of 3 in schedule 40 pipe, with six elbows, two
+gate valves and a check valve, to a drum 10 m higher that flashes it at
+140 C.
+
+```python
+from processpi.components import Benzene, Mixture, Toluene
+from processpi.equipment import FlashDrum, PipeSegment, Pump
+from processpi.integration.flowsheet import Flowsheet
+from processpi.pipelines import Fitting
+from processpi.streams import MaterialStream
+from processpi.units import Diameter, Length, MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(25, "C"), Pressure(1, "atm")
+feed = MaterialStream(
+    "feed",
+    component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=t, pressure=p, phase="liquid"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid",
+)
+pumped, to_drum = MaterialStream("pumped"), MaterialStream("to drum")
+vapor, liquid = MaterialStream("vapor"), MaterialStream("liquid")
+
+pump = Pump("P-101", outlet_pressure=Pressure(5, "atm"), efficiency=0.6)
+line = PipeSegment(
+    "L-101",
+    nominal_diameter=Diameter(3, "in"), schedule="40", length=Length(150, "m"),
+    fittings=[Fitting("standard_elbow_90_deg", quantity=6), Fitting("gate_valve", quantity=2),
+              Fitting("swing_check_valve")],
+    elevation_change=Length(10, "m"),                 # the drum is 10 m above the pump
+)
+drum = FlashDrum("V-101", temperature=Temperature(140, "C"))   # P: the line's outlet
+
+fs = Flowsheet("Pump, line and flash drum")
+fs.connect(feed, pump, "in")
+fs.connect(pumped, pump, "out", line, "in")
+fs.connect(to_drum, line, "out", drum, "in")
+drum.connect_outlet("vapor", vapor)
+drum.connect_outlet("liquid", liquid)
+fs.run()
+fs.print_stream_table()
+```
+
+```
+Flowsheet: Pump, line and flash drum
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+feed          -               P-101:in        liquid      25.00   1.0132     8.5126        100  Benzene 0.5000, Toluene 0.5000
+pumped        P-101:out       L-101:in        liquid      25.27   5.0663     8.5126        100  Benzene 0.5000, Toluene 0.5000
+to drum       L-101:out       V-101:in        liquid      25.27   3.4052     8.5126        100  Benzene 0.5000, Toluene 0.5000
+vapor         V-101:vapor     -               gas        140.00   3.4052    0.75006     9.0637  Benzene 0.6691, Toluene 0.3309
+liquid        V-101:liquid    -               liquid     140.00   3.4052     7.7625     90.936  Benzene 0.4831, Toluene 0.5169
+```
+
+| `line.data` key | Value |
+|---|---|
+| `pressure_drop` | 166.10 kPa |
+| `friction_pressure_drop` | 66.86 kPa |
+| `fittings_pressure_drop` | 14.14 kPa |
+| `elevation_pressure_drop` | 85.10 kPa (867.81 kg/m3 x 9.80665 m/s2 x 10 m) |
+| `pressure` | 3.4052 bar |
+| `pressure_drop_ratio` | 0.328 |
+| `velocity` | 2.057 m/s |
+| `reynolds_number` | 242029 |
+| `friction_factor` | 0.01892 |
+| `nominal_diameter`, `internal_diameter` | 3 in, 77.92 mm |
+| `density`, `viscosity` | 867.81 kg/m3, 0.0005747 Pa s |
+
+`line.data["fitting_losses"]` shows which method was counted for each
+fitting: K for the elbows (9914.9 Pa) and the check valve (3672.2 Pa), Le/D
+for the gate valves (555.7 Pa).
+
+The line decides what the drum does. At its outlet pressure, 3.41 bar, 9.1 %
+of the feed vaporises at 140 C (`drum.data["vapor_fraction"]`: 0.0906). At
+the pump's 5 atm the same drum would vaporise nothing.
+
 ## Recycle loops
 
 `Flowsheet.run()` groups the units into loops and tears one stream in each
