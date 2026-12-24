@@ -3,8 +3,9 @@
 UG-99(b): test pressure = 1.3 x MAWP x LSR, where the stress ratio of a
 material is its allowable stress S at the test temperature over S at the
 design temperature; a ratio below one is not used (46 CFR 54.10-10(b),
-which restates UG-99(b)). The module has no MAWP, so it uses the design
-pressure, as before.
+which restates UG-99(b)). By default the module uses the design pressure
+in place of the MAWP, as before; hydrotest_basis="mawp" is covered in
+test_pressure_vessel_mawp.py.
 
 Hand calculations use the SA516-70 row of the module's stress table
 (ksi): 100-500 F 20.0, 600 F 19.4, 700 F 18.1, 800 F 12.0.
