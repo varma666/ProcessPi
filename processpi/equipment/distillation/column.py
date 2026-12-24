@@ -5,7 +5,9 @@ a distillate and a bottoms product.
 Design is by the Fenske-Underwood-Gilliland-Kirkbride shortcut (multicomponent),
 with a McCabe-Thiele cross-check for binary feeds, followed by a tray column
 sizing: O'Connell efficiency, Fair flooding diameter, tray-section height and
-the condenser and reboiler duties.
+the condenser and reboiler duties, and by the sieve tray hydraulics at that
+diameter: pressure drop per tray and over the column, downcomer backup and
+the weep point.
 
 Example:
     from processpi.components import Benzene, Toluene
@@ -86,6 +88,19 @@ class DistillationColumn(Equipment):
         surface_tension: N/m (default 0.020, where Fair's correction is 1;
             ProcessPI components carry no surface tension yet).
         flooding_k_factor: tray-geometry factor K on the flooding velocity (default 1.0).
+        Sieve tray geometry, for the tray hydraulics (Length, or m; each default
+        is a typical value, with its source in hydraulics.py):
+            hole_diameter: default 12.7 mm (1/2 in), the usual size for normal service.
+            hole_area_fraction: hole area over active area, default 0.10
+                (typical 0.08 to 0.12).
+            weir_height: default 50 mm (usual 40 to 80 mm).
+            weir_length: default the chord of the segmental downcomer, from
+                downcomer_area_fraction and the column diameter.
+            tray_thickness: default 2 mm (14 gauge).
+            downcomer_clearance: gap under the downcomer apron; default 13 mm
+                less than the weir height, and at least 12.7 mm.
+            downcomer_froth_density: relative froth density in the downcomer,
+                default 0.5 (0.6 to 0.3 as the system foams more).
         condenser: "internal" (default: the total condenser is part of the
             column) or "external" (a CondenserHX and a Splitter in the flowsheet).
         reboiler: "internal" (default: the partial reboiler is part of the
@@ -95,6 +110,14 @@ class DistillationColumn(Equipment):
     The defaults for tray spacing, flood fraction and downcomer area are
     common starting values for a first sizing, not code requirements; each
     one is reported in the results' assumptions list.
+
+    Tray hydraulics (with ``components``): single-pass sieve trays with
+    straight segmental downcomers at the column diameter, top and bottom
+    section. ``results()["tray_hydraulics"]`` gives per section the dry tray
+    drop, weir crest, aeration factor, total drop (mm of liquid and Pa),
+    downcomer backup and weep point; ``column_pressure_drop`` and
+    ``bottom_pressure`` follow from the tray counts. The pressure drop is
+    reported only: the design keeps the uniform column pressure.
     """
 
     DEFAULTS: Dict[str, Any] = {
@@ -105,7 +128,19 @@ class DistillationColumn(Equipment):
         "downcomer_area_fraction": 0.12,
         "surface_tension": 0.020,
         "flooding_k_factor": 1.0,
+        # Sieve tray geometry (m, or fractions); sources in _tray_hydraulics().
+        "hole_diameter": 0.0127,
+        "hole_area_fraction": 0.10,
+        "weir_height": 0.050,
+        "tray_thickness": 0.002,
+        "downcomer_froth_density": 0.5,
     }
+    # Perry 8th ed. p. 14-31: a common practice makes the downcomer clearance
+    # 13 mm (0.5 in) lower than the outlet weir height.
+    DOWNCOMER_SEAL_M = 0.013
+    # Handbook of Chemical Engineering Calculations (2004) p. 8.15: the
+    # clearance between downcomer and tray deck is never less than 1/2 in.
+    MIN_DOWNCOMER_CLEARANCE_M = 0.0127
 
     def __init__(self, name: str = "DistillationColumn", feed: Optional[MaterialStream] = None,
                  distillate: Optional[MaterialStream] = None, bottoms: Optional[MaterialStream] = None,
@@ -447,8 +482,8 @@ class DistillationColumn(Equipment):
             data["mccabe_thiele"] = self._mccabe_thiele(vle, alpha, lk, hk, x_d[lk], x_b[lk], z[lk], q, r, p)
 
         if vle is not None:
-            self._thermal_and_sizing(data, vle, p, x_d, x_b, z, t_top, t_bottom,
-                                     l_top, v_top, l_bottom, v_bottom, alpha[lk], n_theo, n_rect)
+            loads = self._thermal_and_sizing(data, vle, p, x_d, x_b, z, t_top, t_bottom,
+                                             l_top, v_top, l_bottom, v_bottom, alpha[lk], n_theo, n_rect)
             if "external" in (self.condenser_mode, self.reboiler_mode):
                 data["external"] = self._external_streams(vle, p, x_d, x_b, l_top, v_top, l_bottom, v_bottom, b_total)
                 data["external_ports"] = tuple(
@@ -459,6 +494,7 @@ class DistillationColumn(Equipment):
                     "External condenser/reboiler: the column keeps its own reflux ratio; the returned reflux "
                     "and boil-up are checked against its design, not used to change it."
                 )
+            self._tray_hydraulics(data, loads, p)
         elif s.get("tray_efficiency") is not None:
             self._actual_trays(data, float(s["tray_efficiency"]), n_theo, n_rect, "specified")
         else:
@@ -553,7 +589,7 @@ class DistillationColumn(Equipment):
         data["feed_tray"] = min(trays_above_feed + 1, trays)
 
     def _thermal_and_sizing(self, data, vle, p, x_d, x_b, z, t_top, t_bottom,
-                            l_top, v_top, l_bottom, v_bottom, alpha_lk, n_theo, n_rect) -> None:
+                            l_top, v_top, l_bottom, v_bottom, alpha_lk, n_theo, n_rect) -> Dict[str, Dict[str, float]]:
         s = self.specs
         warnings, assumptions = data["warnings"], data["assumptions"]
 
@@ -602,6 +638,7 @@ class DistillationColumn(Equipment):
                 assumptions.append(f"{label} (default).")
 
         sections = {}
+        loads: Dict[str, Dict[str, float]] = {}
         for section, x_liq, y_vap, t_liq, t_vap, l_mol, v_mol in (
             ("top", x_d, x_d, t_condenser, t_top, l_top, v_top),
             ("bottom", x_b, y_reboiler, t_bottom, t_bottom, l_bottom, v_bottom),
@@ -612,6 +649,7 @@ class DistillationColumn(Equipment):
             l_mass, v_mass = l_mol * mw_l / 1000.0, v_mol * mw_v / 1000.0
             sizing = hydraulics.tray_diameter(v_mass, l_mass, rho_v, rho_l, spacing, sigma, flood, downcomer, k_factor)
             warnings.extend(f"{section} section: {w}" for w in sizing["warnings"])
+            loads[section] = {"v_mass": v_mass, "l_mass": l_mass, "rho_v": rho_v, "rho_l": rho_l}
             sections[section] = {
                 "liquid_density": Density(rho_l, "kg/m3"),
                 "vapor_density": Density(rho_v, "kg/m3"),
@@ -629,6 +667,172 @@ class DistillationColumn(Equipment):
         data["tray_spacing"] = Length(spacing, "m")
         data["flood_fraction"] = flood
         data["tray_section_height"] = Length(data["actual_trays"] * spacing, "m")
+        return loads
+
+    def _tray_hydraulics(self, data, loads, p) -> None:
+        """
+        Sieve tray hydraulics at the column diameter, for the top and the
+        bottom section loads the diameter was sized for: tray pressure drop,
+        downcomer backup and weep point (hydraulics.sieve_tray_hydraulics),
+        then the column pressure drop and the bottom pressure.
+
+        The trays above the feed tray take the top-section pressure drop,
+        the feed tray and those below it the bottom-section one. Nothing is
+        fed back: the design keeps the uniform column pressure, and the
+        bottom pressure is that pressure, read as the top pressure, plus the
+        column pressure drop.
+
+        Geometry defaults (each one is listed in the assumptions when used):
+            hole diameter 12.7 mm: "use 1/2 in (0.0127 m) for normal service"
+                (Handbook of Chemical Engineering Calculations, 2004, p. 8.15);
+                13 mm holes "are very common" (Perry 8th ed. p. 14-31).
+            hole area 10 % of the active area: "typical sieve ... tray hole
+                areas are 8 to 12 percent of the bubbling areas" (Perry
+                pp. 14-31, 14-32); "about 10% being preferred" (Ludwig
+                vol. 2, 3rd ed., p. 179).
+            weir height 50 mm: "usually set at 40 to 80 mm" (Perry p. 14-29).
+            tray thickness 2 mm: 14 gauge, "a reasonable thickness"; "most
+                perforated trays are fabricated from 14-gauge stainless steel
+                or 12-gauge carbon-steel plates" (Handbook of Chemical
+                Engineering Calculations p. 8.15).
+            downcomer clearance: 13 mm lower than the weir height (Perry
+                p. 14-31), never less than 12.7 mm (same Handbook page).
+            downcomer froth density 0.5: Perry Table 14-6 (Fair's value for
+                rapid bubble rise systems, Bolles' and Glitsch's for moderate
+                foaming; 0.6 for low and 0.4 to 0.3 for high foaming).
+            weir length: the chord of the downcomer segment (geometry).
+        """
+        s = self.specs
+        warnings, assumptions = data["warnings"], data["assumptions"]
+        diameter = data["diameter"].value
+        spacing = data["tray_spacing"].value
+        downcomer = float(self._spec("downcomer_area_fraction"))
+        if downcomer >= 0.5 or (downcomer <= 0.0 and s.get("weir_length") is None):
+            warnings.append(
+                "Tray hydraulics were not calculated: a single-pass tray with segmental downcomers needs "
+                "0 < downcomer_area_fraction < 0.5 (or a weir_length when it is 0)."
+            )
+            return
+
+        geometry: Dict[str, float] = {}
+        for key in ("hole_diameter", "weir_height", "tray_thickness"):
+            geometry[key] = self._si(self._spec(key), key)
+        for key in ("hole_area_fraction", "downcomer_froth_density"):
+            geometry[key] = float(self._spec(key))
+        if s.get("weir_length") is not None:
+            geometry["weir_length"] = self._si(s["weir_length"], "weir_length")
+        else:
+            geometry["weir_length"] = hydraulics.segmental_weir_length(diameter, downcomer)
+        if s.get("downcomer_clearance") is not None:
+            geometry["downcomer_clearance"] = self._si(s["downcomer_clearance"], "downcomer_clearance")
+        else:
+            geometry["downcomer_clearance"] = max(geometry["weir_height"] - self.DOWNCOMER_SEAL_M,
+                                                  self.MIN_DOWNCOMER_CLEARANCE_M)
+        for key in ("hole_diameter", "weir_height", "tray_thickness", "weir_length", "downcomer_clearance"):
+            if not geometry[key] > 0.0:
+                raise ValueError(f"{self.name}: {key} must be positive, got {geometry[key]}.")
+        if not (0.0 < geometry["hole_area_fraction"] < 1.0):
+            raise ValueError(f"{self.name}: hole_area_fraction must be between 0 and 1, got {geometry['hole_area_fraction']}.")
+        if not (0.0 < geometry["downcomer_froth_density"] <= 1.0):
+            raise ValueError(f"{self.name}: downcomer_froth_density must be in (0, 1], got {geometry['downcomer_froth_density']}.")
+        if geometry["weir_length"] > diameter:
+            raise ValueError(f"{self.name}: weir_length {geometry['weir_length']:.4g} m is longer than the "
+                             f"column diameter {diameter:.4g} m.")
+
+        assumptions.append(
+            "Sieve trays, single pass, straight segmental downcomers: active area = column area less two "
+            "downcomer areas; hydraulic gradient and weir constriction factor neglected."
+        )
+        for key, label in (
+            ("hole_diameter", f"Hole diameter {geometry['hole_diameter'] * 1000.0:g} mm"),
+            ("hole_area_fraction", f"Hole area {geometry['hole_area_fraction'] * 100.0:g} % of the active area"),
+            ("weir_height", f"Weir height {geometry['weir_height'] * 1000.0:g} mm"),
+            ("weir_length", "Weir length from the downcomer area, as the chord of its segment"),
+            ("tray_thickness", f"Tray thickness {geometry['tray_thickness'] * 1000.0:g} mm"),
+            ("downcomer_clearance", f"Downcomer clearance {geometry['downcomer_clearance'] * 1000.0:g} mm "
+                                    f"({self.DOWNCOMER_SEAL_M * 1000.0:g} mm below the weir height, "
+                                    f"at least {self.MIN_DOWNCOMER_CLEARANCE_M * 1000.0:g} mm)"),
+            ("downcomer_froth_density", f"Downcomer froth density {geometry['downcomer_froth_density']:g}"),
+        ):
+            if s.get(key) is None:
+                assumptions.append(f"{label} (default).")
+        assumptions.append(
+            "Tray pressure drop is reported only: the equilibrium, temperatures and diameter keep the uniform "
+            "column pressure, which is read as the top pressure for the bottom pressure."
+        )
+
+        # Limits of Fair's flooding correlation that depend on the tray geometry.
+        if geometry["weir_height"] > hydraulics.FAIR_MAX_WEIR_TO_SPACING * spacing:
+            warnings.append(f"Weir height {geometry['weir_height'] * 1000.0:g} mm is more than "
+                            f"{hydraulics.FAIR_MAX_WEIR_TO_SPACING * 100:.0f} % of the tray spacing, the limit of Fair's flooding correlation.")
+        if geometry["hole_diameter"] > hydraulics.FAIR_MAX_HOLE_DIAMETER_M:
+            warnings.append(f"Hole diameter {geometry['hole_diameter'] * 1000.0:g} mm is above the "
+                            f"{hydraulics.FAIR_MAX_HOLE_DIAMETER_M * 1000.0:g} mm limit of Fair's flooding correlation.")
+        if (geometry["hole_area_fraction"] < hydraulics.FAIR_MIN_HOLE_AREA_FRACTION
+                and float(self._spec("flooding_k_factor")) == 1.0):
+            warnings.append(
+                f"Hole area {geometry['hole_area_fraction'] * 100.0:g} % of the active area is below 10 %: Fair's flooding "
+                "velocity should be derated (0.90 at 8 %, 0.80 at 6 %); give `flooding_k_factor`."
+            )
+
+        column_area = data["hydraulics"][data["diameter_governed_by"]]["area"].value
+        trays = data["actual_trays"]
+        trays_top = min(max(data["feed_tray"] - 1, 0), trays)
+        tray_counts = {"top": trays_top, "bottom": trays - trays_top}
+        sections: Dict[str, Dict[str, Any]] = {}
+        column_dp = 0.0
+        areas: Dict[str, float] = {}
+        for section, load in loads.items():
+            h = hydraulics.sieve_tray_hydraulics(
+                load["v_mass"], load["l_mass"], load["rho_v"], load["rho_l"], diameter, spacing, downcomer,
+                geometry["hole_diameter"], geometry["hole_area_fraction"], geometry["weir_height"],
+                geometry["weir_length"], geometry["tray_thickness"], geometry["downcomer_clearance"],
+                geometry["downcomer_froth_density"],
+            )
+            warnings.extend(f"{section} section: {w}" for w in h["warnings"])
+            section_dp = tray_counts[section] * h["pressure_drop"]
+            column_dp += section_dp
+            sections[section] = {
+                "flood_fraction": data["flood_fraction"] * data["hydraulics"][section]["area"].value / column_area,
+                "hole_velocity": Velocity(h["hole_velocity"], "m/s"),
+                "hole_f_factor": h["hole_f_factor"],
+                "discharge_coefficient": h["discharge_coefficient"],
+                "weir_load": h["weir_load"] * 3600.0,
+                "dry_drop": Length(h["dry_drop"], "mm"),
+                "weir_crest": Length(h["weir_crest"], "mm"),
+                "aeration_factor": h["aeration_factor"],
+                "aerated_liquid_drop": Length(h["aerated_liquid_drop"], "mm"),
+                "total_drop": Length(h["total_drop"], "mm"),
+                "pressure_drop": Pressure(h["pressure_drop"], "Pa"),
+                "apron_loss": Length(h["apron_loss"], "mm"),
+                "downcomer_backup": Length(h["downcomer_backup"], "mm"),
+                "downcomer_backup_aerated": Length(h["downcomer_backup_aerated"], "mm"),
+                "downcomer_backup_limit": Length(h["downcomer_backup_limit"], "mm"),
+                "downcomer_backup_ok": h["downcomer_backup_ok"],
+                "weep_dry_drop": Length(h["weep_dry_drop"], "mm"),
+                "weep_hole_velocity": Velocity(h["weep_hole_velocity"], "m/s"),
+                "weep_ratio": h["weep_ratio"],
+                "weeping_ok": h["weeping_ok"],
+                "trays": tray_counts[section],
+                "section_pressure_drop": Pressure(section_dp, "Pa"),
+            }
+            # The tray areas depend on the geometry only, so they are the same for both sections.
+            areas = {key: h[key] for key in ("downcomer_area", "active_area", "hole_area")}
+        data["tray_geometry"] = {
+            "hole_diameter": Length(geometry["hole_diameter"], "m"),
+            "hole_area_fraction": geometry["hole_area_fraction"],
+            "weir_height": Length(geometry["weir_height"], "m"),
+            "weir_length": Length(geometry["weir_length"], "m"),
+            "tray_thickness": Length(geometry["tray_thickness"], "m"),
+            "downcomer_clearance": Length(geometry["downcomer_clearance"], "m"),
+            "downcomer_froth_density": geometry["downcomer_froth_density"],
+            "downcomer_area": Area(areas["downcomer_area"], "m2"),
+            "active_area": Area(areas["active_area"], "m2"),
+            "hole_area": Area(areas["hole_area"], "m2"),
+        }
+        data["tray_hydraulics"] = sections
+        data["column_pressure_drop"] = Pressure(column_dp, "Pa")
+        data["bottom_pressure"] = Pressure(p + column_dp, "Pa")
 
     def _external_streams(self, vle, p, x_d, x_b, l_top, v_top, l_bottom, v_bottom, b_total) -> Dict[str, Any]:
         """
