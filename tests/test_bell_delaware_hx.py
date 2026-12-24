@@ -70,11 +70,16 @@ def _class_design(cls, **kwargs):
     return _quiet(hx.design)
 
 
-def _engine_design():
+def _engine_design(streams=None):
     engine = HeatExchangerEngine(method="bell_delaware").fit(
-        **_streams(), hx_type="shell_and_tube", mode="design",
+        **(streams or _streams()), hx_type="shell_and_tube", mode="design",
     )
     return _quiet(engine.run).data
+
+
+# What `HeatExchangerEngine.run()` adds to the exchanger's own results since
+# 0c134d6 (PR #137, the datasheet): the streams and specs it was fitted with.
+_ENGINE_INPUT_KEYS = {"hot_in", "cold_in", "hot_out", "cold_out", "specs"}
 
 
 def test_bell_delaware_hx_designs_with_the_bell_method():
@@ -86,7 +91,24 @@ def test_bell_delaware_hx_designs_with_the_bell_method():
 
 
 def test_bell_delaware_hx_matches_the_engine_route():
-    assert _normalise(_class_design(BellDelawareHX)) == _normalise(_engine_design())
+    streams = _streams()
+    from_class = _class_design(BellDelawareHX)
+    from_engine = _engine_design(streams)
+
+    # The engine keeps its inputs next to the results for the datasheet
+    # (0c134d6). Before that the two dictionaries were equal as they stood:
+    #   assert _normalise(_class_design(BellDelawareHX)) == _normalise(_engine_design())
+    # The inputs are exactly what was fitted and nothing else is added ...
+    assert set(from_engine) - set(from_class) == _ENGINE_INPUT_KEYS
+    assert set(from_class) - set(from_engine) == set()
+    assert from_engine["hot_in"] is streams["hot_in"]
+    assert from_engine["hot_out"] is streams["hot_out"]
+    assert from_engine["cold_in"] is streams["cold_in"]
+    assert from_engine["cold_out"] is None
+    assert from_engine["specs"] == {"mode": "design"}
+    # ... and every calculated result is the class route's, as before.
+    calculated = {k: v for k, v in from_engine.items() if k not in _ENGINE_INPUT_KEYS}
+    assert _normalise(from_class) == _normalise(calculated)
 
 
 def test_bell_delaware_hx_matches_shell_and_tube_with_bell_method():
