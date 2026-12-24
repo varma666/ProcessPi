@@ -16,7 +16,9 @@ from ..components import Component
 from .standards import (
     get_k_factor, get_roughness, list_available_pipe_diameters, get_standard_pipe_data,
     get_recommended_velocity, get_next_standard_nominal, get_next_next_standard_nominal, get_previous_standard_nominal,get_equivalent_length,get_internal_diameter,get_nominal_dia_from_internal_dia,
-    normalize_schedule
+    normalize_schedule, find_nominal_size, nominal_size_for_bore, normalize_fitting_method,
+    get_crane_k_factor, get_3k_factor, get_2k_factor,
+    CRANE_K_TABLE, DARBY_3K_TABLE, HOOPER_2K_TABLE,
 )
 from .pipes import Pipe, as_diameter, as_length, resolve_diameters, _warn_at_caller
 from .pumps import Pump
@@ -86,6 +88,11 @@ _GRAPH_REVERSE_FLOW = (
     "A pump or equipment item of the network carries flow against its "
     "direction; its fixed head or pressure drop is applied as given."
 )
+
+# Fitting loss methods other than the default: the name reported for a fitting
+# calculated by the method, and the table that maps the fitting names to it.
+_FITTING_METHOD_LABELS = {"crane": "Crane", "3k": "3-K", "2k": "2-K"}
+_FITTING_METHOD_TABLES = {"crane": CRANE_K_TABLE, "3k": DARBY_3K_TABLE, "2k": HOOPER_2K_TABLE}
 
 # ------------------------------- Helpers -----------------------------------
 
@@ -250,6 +257,17 @@ class PipelineEngine:
         (`assume_mm_for_numbers=False`: metres), a bare length in metres, as
         before, each with a UserWarning naming the unit.
 
+        Fitting losses, `fitting_method` (case-insensitive):
+
+        - "max" (default): the higher of the K-factor and equivalent-length
+          losses, per fitting (varma666/ProcessPi#108).
+        - "crane": Crane Technical Paper No. 410M, K = n fT.
+        - "3k" (or "darby"): the Darby 3-K method.
+        - "2k" (or "hooper"): the Hooper 2-K method.
+
+        A fitting the chosen method has no data for is calculated by the
+        default rule, with a UserWarning; see `_fitting_loss`.
+
         Args:
             **kwargs: Input parameters (e.g., flowrate, internal_diameter, network).
 
@@ -258,8 +276,9 @@ class PipelineEngine:
 
         Raises:
             TypeError: If the provided network is not a PipelineNetwork.
-            ValueError: If the diameter inputs contradict each other, or the
-                schedule is not tabulated for the nominal size.
+            ValueError: If the diameter inputs contradict each other, the
+                schedule is not tabulated for the nominal size, or
+                `fitting_method` is not one of the valid values.
         """
         self.data = dict(kwargs)
 
@@ -288,6 +307,9 @@ class PipelineEngine:
         self.data.setdefault("method", "darcy_weisbach")
         self.data.setdefault("hw_coefficient", 130.0)
         self.data.setdefault("solver", "auto")
+        self.data["fitting_method"] = normalize_fitting_method(
+            self.data.get("fitting_method") or "max"
+        )
 
         # Validate network
         net = self.data.get("network")
@@ -515,11 +537,75 @@ class PipelineEngine:
                 return val
         return None
 
-    def _fitting_loss(self, fitting: Any, v: Velocity, f: Optional[float], d: Diameter) -> Dict[str, Any]:
+    def _selected_fitting_k(
+        self, method: str, fitting_type: str, d: Diameter, nominal: Any, reynolds: Any
+    ) -> Tuple[Optional[float], Optional[float], Optional[str], Optional[str]]:
+        """
+        K of one fitting unit by the fitting method chosen in `fit()` ("crane",
+        "3k" or "2k").
+
+        The Crane and 3-K methods work on the nominal size: the pipe's own
+        when it is a standard size, otherwise the standard size whose STD bore
+        is nearest to the bore. The 2-K method works on the bore.
+
+        Returns:
+            (K, nominal size in inches or None, table row, reason). K is None
+            when the method has no data for this fitting or this size; the
+            reason then says why and the caller uses the default rule.
+        """
+        label = _FITTING_METHOD_LABELS[method]
+        row = _FITTING_METHOD_TABLES[method].get(str(fitting_type).lower())
+        if row is None:
+            return None, None, None, f"'{fitting_type}' is not in the {label} table"
+        if method == "2k":
+            return get_2k_factor(fitting_type, reynolds, d), None, row[-1], None
+
+        size = find_nominal_size(nominal) or nominal_size_for_bore(d)
+        if size is None:
+            return None, None, None, "the nominal pipe size is not known"
+        nps = size.original_value
+        if method == "crane":
+            k = get_crane_k_factor(fitting_type, size)
+            if k is None:
+                return None, nps, None, (
+                    f"the Crane friction factor table has no nominal size {nps:g} in "
+                    "(it covers 1/2 in to 24 in, without 3 1/2 in)"
+                )
+            return k, (nps if row[0] == "fT" else None), row[-1], None
+        return get_3k_factor(fitting_type, reynolds, size), nps, row[-1], None
+
+    @staticmethod
+    def _warn_fitting_fallback(requested: str, reason: str) -> None:
+        """Says that a fitting is calculated by the default rule, and why."""
+        _warn_at_caller(
+            f"Fitting method '{requested}': {reason}. The default rule (the "
+            "higher of the K-factor and equivalent-length losses) is used for "
+            "this fitting."
+        )
+
+    def _warn_fitting_fallbacks(self, calc: Dict[str, Any]) -> None:
+        """
+        The fallback warnings of a pipe calculation made while sizing, for the
+        size that was kept (the trial sizes are calculated without them).
+        """
+        for loss in calc.get("fitting_losses", []) or []:
+            if loss.get("fallback"):
+                self._warn_fitting_fallback(loss["requested_method"], loss["fallback"])
+
+    def _fitting_loss(
+        self,
+        fitting: Any,
+        v: Velocity,
+        f: Optional[float],
+        d: Diameter,
+        nominal: Any = None,
+        reynolds: Any = None,
+    ) -> Dict[str, Any]:
         """
         Calculates the pressure loss of one fitting entry (all `quantity` units).
 
-        Both standard methods are worked out when the data exist:
+        Default rule (`fitting_method="max"`). Both standard methods are worked
+        out when the data exist:
 
         - K-factor:          dp = K * rho v^2 / 2
         - equivalent length: dp = f * (Le/D) * rho v^2 / 2, with the Darcy f of
@@ -535,11 +621,39 @@ class PipelineEngine:
         An `Le` given as a `Length` is an equivalent length, a plain number is an
         Le/D ratio. When both a K and an Le are given, the higher loss is used.
 
+        Other methods, chosen with `fit(fitting_method=...)`. The loss is
+        dp = K * rho v^2 / 2 with K from one published method:
+
+        - "crane": K = n fT, fT the friction factor of clean commercial steel
+          pipe of the fitting's nominal size in complete turbulence; K does not
+          change with the Reynolds number (Crane Technical Paper No. 410M,
+          1999, pages 2-11 and A-26 to A-29).
+        - "3k": K = K1 / Re + Ki (1 + Kd / Dn^0.3), Dn the nominal size in
+          inches (Darby).
+        - "2k": K = K1 / Re + Kinf (1 + 1 / ID), ID the bore in inches (Hooper).
+
+        The tables and their sources are in `standards` (CRANE_K_TABLE,
+        DARBY_3K_TABLE, HOOPER_2K_TABLE). A fitting the chosen method has no
+        row for, or a size outside its table, is calculated by the default
+        rule with a UserWarning, and `fallback` says why. Values set on the
+        fitting itself are used whatever the method.
+
+        Args:
+            nominal: The nominal size of the pipe the fitting sits in, if it
+                has one (used by "crane" and "3k").
+            reynolds: The Reynolds number in that pipe (worked out from `v`
+                and `d` when not given; used by "3k" and "2k").
+
         Returns:
             Dict with the per-unit `k_factor` and `le_over_d` used (None when that
             method had no data), the loss by each method (`dp_k_Pa`, `dp_le_Pa`),
-            the loss counted (`dp_Pa`), `fitting_method` ("K", "Le/D" or None) and
-            `data_source` ("standards" or "given").
+            the loss counted (`dp_Pa`), `fitting_method` (the method that gave
+            `dp_Pa`: "K", "Le/D", "Crane", "3-K", "2-K" or None) and
+            `data_source` ("standards" or "given"); then `requested_method`
+            (the `fit()` choice), `fallback` (None, or why the default rule was
+            used instead of the requested method), `table_row` (the row of the
+            method's table used) and `nominal_size_in` (the NPS the method
+            used, when it works on one).
         """
         rho = self._get_density().value
         v_val = v.value if hasattr(v, "value") else float(v)
@@ -581,6 +695,25 @@ class PipelineEngine:
             elif fitting_type is not None:
                 le_d_unit = get_equivalent_length(fitting_type)
 
+        # A method other than the default: its K replaces both tables. A
+        # fitting or size it has no data for stays on the default rule.
+        requested = normalize_fitting_method(self.data.get("fitting_method") or "max")
+        selected = fallback = table_row = nominal_size_in = None
+        if requested != "max" and not given and fitting_type is not None:
+            if reynolds is None and requested in ("3k", "2k"):
+                reynolds = self._reynolds(v, d)
+            k_selected, nominal_size_in, table_row, fallback = self._selected_fitting_k(
+                requested, fitting_type, d, nominal, reynolds
+            )
+            if k_selected is not None:
+                selected = _FITTING_METHOD_LABELS[requested]
+                k_unit, le_d_unit = k_selected, None
+            else:
+                nominal_size_in = None
+                # A size tried and dropped while sizing is not reported.
+                if not getattr(self, "_sizing_trial", False):
+                    self._warn_fitting_fallback(requested, fallback)
+
         k_total = float(k_unit) * quantity if k_unit is not None else None
         le_total_m = float(le_d_unit) * d_m * quantity if le_d_unit is not None else None
 
@@ -600,6 +733,8 @@ class PipelineEngine:
                     UserWarning,
                     stacklevel=2,
                 )
+        elif selected is not None:
+            method, dp = selected, dp_k
         elif dp_le is None or (dp_k is not None and dp_k >= dp_le):
             method, dp = "K", dp_k
         else:
@@ -615,12 +750,17 @@ class PipelineEngine:
             "dp_Pa": dp,
             "fitting_method": method,
             "data_source": "given" if given else "standards",
+            "requested_method": requested,
+            "fallback": fallback,
+            "table_row": table_row,
+            "nominal_size_in": nominal_size_in,
         }
 
     def _minor_dp_pa(self, fitting: Fitting, v: Velocity, f: Optional[float], d: Diameter) -> Pressure:
         """
         Calculates the minor pressure drop (fitting loss) of one fitting entry:
-        the higher of the K-factor and equivalent-length losses, see
+        the higher of the K-factor and equivalent-length losses, or the loss
+        by the method chosen with `fit(fitting_method=...)`, see
         `_fitting_loss`.
         """
         return Pressure(self._fitting_loss(fitting, v, f, d)["dp_Pa"], "Pa")
@@ -681,11 +821,15 @@ class PipelineEngine:
         if f_minor is None and ft:
             f_minor = self._friction_factor(Re, d, material=pipe.material)
         # Every route (single pipe, sizing, networks) gets its fitting losses
-        # here, each fitting taking the higher of its K and Le/D losses.
+        # here, each fitting taking the higher of its K and Le/D losses, or
+        # the loss by the method chosen in fit().
         fitting_losses = []
+        nominal = getattr(pipe, "nominal_diameter", None)
         for fitting in ft:
             fitting.diameter = d
-            fitting_losses.append(self._fitting_loss(fitting, v, f_minor, d))
+            fitting_losses.append(
+                self._fitting_loss(fitting, v, f_minor, d, nominal=nominal, reynolds=Re)
+            )
         if fitting_losses:
             dp_minor = Pressure(sum(x["dp_Pa"] for x in fitting_losses), "Pa")
         # ---------------------------
@@ -2182,7 +2326,11 @@ class PipelineEngine:
                 # Pipe keeps a `fittings` keyword in its params; the loss
                 # calculation reads the attribute.
                 trial_pipe.fittings = fittings
-                trial_calc = self._pipe_calculation(trial_pipe, flow_rate)
+                self._sizing_trial = True
+                try:
+                    trial_calc = self._pipe_calculation(trial_pipe, flow_rate)
+                finally:
+                    self._sizing_trial = False
                 trial_dp_pa = _pressure_to_Pa(trial_calc.get("pressure_drop"))
                 if trial_dp_pa is None or trial_dp_pa > available_dp_pa:
                     continue
@@ -2191,6 +2339,7 @@ class PipelineEngine:
                 if trial_v is not None and trial_v > v_max:
                     continue
                 D_final, final_pipe_object, final_calc = D_test, trial_pipe, trial_calc
+                self._warn_fitting_fallbacks(final_calc)
                 break
 
             if D_final is None:
@@ -2456,7 +2605,14 @@ class PipelineEngine:
                 D_test = std_diams[idx]
                 id_test = _internal(D_test)
                 pipe.internal_diameter = id_test
-                calc = self._pipe_calculation(pipe, flow_rate)
+                # The trial size goes with the trial bore: the Crane and 3-K
+                # fitting methods read the nominal size.
+                pipe.nominal_diameter = D_test
+                self._sizing_trial = True
+                try:
+                    calc = self._pipe_calculation(pipe, flow_rate)
+                finally:
+                    self._sizing_trial = False
                 results_list.append({
                     "index": idx,
                     "nominal_diameter": D_test,
@@ -2505,6 +2661,7 @@ class PipelineEngine:
             pipe.nominal_diameter = best_result["nominal_diameter"]
             pipe.internal_diameter = best_result["diameter"]
             final_calc = best_result["calc"]
+            self._warn_fitting_fallbacks(final_calc)
             total_dp_pa = best_result["pressure_drop_Pa"]
     
             # Compute head and power

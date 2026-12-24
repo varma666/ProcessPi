@@ -367,6 +367,127 @@ K_FACTORS = {
 }
 
 # --------------------------
+# 🔹 Fitting loss methods (PipelineEngine.fit(fitting_method=...))
+# --------------------------
+# "max" is the default rule of the engine: the higher of the K_FACTORS and
+# EQUIVALENT_LENGTHS losses, per fitting (varma666/ProcessPi#108). The other
+# three are published methods the user can pick instead. Each table below
+# maps the fitting names of this module to one row of its source; a fitting
+# with no clear row is left out and is calculated by the default rule, with a
+# warning.
+FITTING_METHODS: Tuple[str, ...] = ("max", "crane", "3k", "2k")
+
+_FITTING_METHOD_ALIASES: Dict[str, str] = {
+    "max": "max", "crane": "crane", "3k": "3k", "darby": "3k",
+    "2k": "2k", "hooper": "2k",
+}
+
+# Crane Technical Paper No. 410M, "Flow of Fluids Through Valves, Fittings, and
+# Pipe", Metric Edition - SI Units (Crane Co., 1999), "K" Factor Table, pages
+# A-26 to A-29.
+#
+# Page A-26, "Pipe friction data for clean commercial steel pipe with flow in
+# zone of complete turbulence": the friction factor fT by nominal size, here
+# keyed by NPS in inches. The table runs from 1/2 in to 24 in (15 to 600 mm);
+# its columns "12-16" and "18-24" are ranges. NPS 3 1/2 is not in it.
+CRANE_FRICTION_FACTORS: Dict[float, float] = {
+    0.5: 0.027, 0.75: 0.025, 1: 0.023, 1.25: 0.022, 1.5: 0.021, 2: 0.019,
+    2.5: 0.018, 3: 0.018, 4: 0.017, 5: 0.016, 6: 0.015, 8: 0.014, 10: 0.014,
+    12: 0.013, 14: 0.013, 16: 0.013, 18: 0.012, 20: 0.012, 22: 0.012,
+    24: 0.012,
+}
+
+# Fitting name -> (kind, value, row of the "K" Factor Table). kind "fT": the
+# resistance coefficient is value * fT (K = n fT); kind "K": it is value, the
+# same for every size (entrances and exits, page 2-10). Valves are fully open
+# and full bore (beta = 1).
+CRANE_K_TABLE: Dict[str, Tuple[str, float, str]] = {
+    "gate_valve": ("fT", 8, "A-27 Gate valves, beta = 1: K1 = 8 fT"),
+    "globe_valve": ("fT", 340, "A-27 Globe valves, beta = 1: K1 = 340 fT"),
+    # A-27 shows two angle valves, 150 fT and 55 fT; the conventional one
+    # (flow turning 90 degrees through a globe type seat) is used.
+    "angle_valve": ("fT", 150, "A-27 Angle valves, beta = 1: K1 = 150 fT"),
+    "ball_valve": ("fT", 3, "A-28 Ball valves, beta = 1: K1 = 3 fT"),
+    "plug_valve_straightway": ("fT", 18, "A-29 Plug valves and cocks, straight-way: K1 = 18 fT"),
+    "plug_valve_3_way_through_flow": ("fT", 30, "A-29 Plug valves and cocks, 3-way, flow straight through: K1 = 30 fT"),
+    "plug_valve_branch_flow": ("fT", 90, "A-29 Plug valves and cocks, 3-way, flow through branch: K1 = 90 fT"),
+    # A-27 shows two swing check valves, 100 fT and 50 fT, and two lift check
+    # valves, 600 fT and 55 fT; the conventional (higher) one is used.
+    "swing_check_valve": ("fT", 100, "A-27 Swing check valves: K = 100 fT"),
+    "lift_check_valve": ("fT", 600, "A-27 Lift check valves, beta = 1: K1 = 600 fT"),
+    "standard_elbow_90_deg": ("fT", 30, "A-29 Standard elbows, 90 deg: K = 30 fT"),
+    "standard_elbow_45_deg": ("fT", 16, "A-29 Standard elbows, 45 deg: K = 16 fT"),
+    # A long radius elbow has r/d = 1.5.
+    "long_radius_90_deg": ("fT", 14, "A-29 90 deg pipe bends and flanged or butt-welding 90 deg elbows, r/d = 1.5: K = 14 fT"),
+    "standard_tee_through_flow": ("fT", 20, "A-29 Standard tees, flow thru run: K = 20 fT"),
+    "standard_tee_through_branch": ("fT", 60, "A-29 Standard tees, flow thru branch: K = 60 fT"),
+    "miter_bends_alpha_0": ("fT", 2, "A-29 Mitre bends, alpha = 0 deg: K = 2 fT"),
+    "miter_bends_alpha_30": ("fT", 8, "A-29 Mitre bends, alpha = 30 deg: K = 8 fT"),
+    "miter_bends_alpha_60": ("fT", 25, "A-29 Mitre bends, alpha = 60 deg: K = 25 fT"),
+    "miter_bends_alpha_90": ("fT", 60, "A-29 Mitre bends, alpha = 90 deg: K = 60 fT"),
+    "entrance_sharp": ("K", 0.5, "A-29 Pipe entrance, flush, r/d = 0.00 (sharp-edged): K = 0.5"),
+    "entrance_rounded": ("K", 0.04, "A-29 Pipe entrance, flush, r/d = 0.15 and up: K = 0.04"),
+    "exit": ("K", 1.0, "A-29 Pipe exit: K = 1.0"),
+}
+
+# Darby 3-K method: K = K1 / Re + Ki * (1 + Kd / Dn^0.3), Dn the nominal size
+# in inches. The method is that of "Correlate pressure drops through
+# fittings", Chemical Engineering, July 1999, page 101 (P. Silverberg and
+# R. Darby) and April 2001, pages 127 to 130, tabulated in R. Darby, Chemical
+# Engineering Fluid Mechanics, 2nd ed., pages 210 and 211. Those were not at
+# hand: the constants below are the ones two reproductions of the table agree
+# on (the `Darby` table of the open-source `fluids` library, which cites the
+# two articles, and the Neutrium article "Pressure Loss from Fittings - 3K
+# Method"), and none of the rows used here is changed by the publisher's
+# errata sheet for the book (25 Sep 2010). As a check:
+# with Re large they give the Crane K = n fT above to within 5.2 % from 1/2 in
+# to 24 in, except the ball valve (9 to 17 % above) and the long radius elbow
+# (10 to 18 % above; the rows differ there: threaded long radius here, a
+# butt-welding elbow of r/d = 1.5 in the Crane table).
+# Fitting name -> (K1, Ki, Kd, row of the table). Threaded rows are used for
+# the "standard" elbows and tees, the same fittings as in the Crane table.
+DARBY_3K_TABLE: Dict[str, Tuple[float, float, float, str]] = {
+    "standard_elbow_90_deg": (800, 0.14, 4.0, "Elbow 90 deg, threaded, standard (r/D = 1)"),
+    "standard_elbow_45_deg": (500, 0.071, 4.2, "Elbow 45 deg, threaded, standard (r/D = 1)"),
+    "long_radius_90_deg": (800, 0.071, 4.2, "Elbow 90 deg, threaded, long radius (r/D = 1.5)"),
+    "miter_bends_alpha_90": (1000, 0.27, 4.0, "Elbow 90 deg, mitered, 1 weld (90 deg)"),
+    "standard_tee_through_flow": (200, 0.091, 4.0, "Tee, run-through, threaded (r/D = 1)"),
+    "standard_tee_through_branch": (500, 0.274, 4.0, "Tee, through-branch (as elbow), threaded (r/D = 1)"),
+    "angle_valve": (1000, 0.69, 4.0, "Angle valve, 90 deg, full line size, beta = 1"),
+    "globe_valve": (1500, 1.70, 3.6, "Globe valve, standard, beta = 1"),
+    "plug_valve_branch_flow": (500, 0.41, 4.0, "Plug valve, branch flow"),
+    "plug_valve_straightway": (300, 0.084, 3.9, "Plug valve, straight through"),
+    "plug_valve_3_way_through_flow": (300, 0.14, 4.0, "Plug valve, three-way (flow through)"),
+    "gate_valve": (300, 0.037, 3.9, "Gate valve, standard, beta = 1"),
+    "ball_valve": (300, 0.017, 3.5, "Ball valve, standard, beta = 1"),
+    "swing_check_valve": (1500, 0.46, 4.0, "Swing check valve"),
+    "lift_check_valve": (2000, 2.85, 3.8, "Lift check valve"),
+}
+
+# Hooper 2-K method: K = K1 / Re + Kinf * (1 + 1 / ID), ID the internal
+# diameter in inches (W. B. Hooper, Chemical Engineering, 24 August 1981,
+# pages 96 to 100; constants as tabulated in Perry's Chemical Engineers'
+# Handbook, 9th ed., Table 6-6, and in Couper, Penney, Fair and Walas,
+# Chemical Process Equipment: Selection and Design, 2nd ed., 2005, Table 6.5,
+# page 96). Fitting name -> (K1, Kinf, row of the table). Screwed rows are
+# used for the "standard" elbows and tees, as above.
+HOOPER_2K_TABLE: Dict[str, Tuple[float, float, str]] = {
+    "standard_elbow_90_deg": (800, 0.40, "Elbows, 90 deg, standard (R/D = 1), screwed"),
+    "standard_elbow_45_deg": (500, 0.20, "Elbows, 45 deg, standard (R/D = 1), screwed, flanged or welded"),
+    "long_radius_90_deg": (800, 0.20, "Elbows, 90 deg, long radius (R/D = 1.5)"),
+    "miter_bends_alpha_90": (1000, 1.15, "Elbows, 90 deg, mitered, 1 weld"),
+    "standard_tee_through_flow": (200, 0.10, "Tees, run through, screwed"),
+    "standard_tee_through_branch": (500, 0.70, "Tees, used as elbows, standard, screwed"),
+    "gate_valve": (300, 0.10, "Full open valves: gate, ball or plug, full line size, beta = 1.0"),
+    "ball_valve": (300, 0.10, "Full open valves: gate, ball or plug, full line size, beta = 1.0"),
+    "plug_valve_straightway": (300, 0.10, "Full open valves: gate, ball or plug, full line size, beta = 1.0"),
+    "globe_valve": (1500, 4.00, "Full open valves: globe, standard"),
+    "angle_valve": (1000, 2.00, "Full open valves: globe, angle or Y-type"),
+    "swing_check_valve": (1500, 1.50, "Full open valves: check, swing"),
+    "lift_check_valve": (2000, 10.0, "Full open valves: check, lift"),
+}
+
+# --------------------------
 # 🔹 Pump Efficiencies
 # --------------------------
 PUMP_EFFICIENCIES = {
@@ -647,6 +768,142 @@ def get_k_factor(
     
     # Return None if no method yields a value
     return None
+
+def normalize_fitting_method(method: Any) -> str:
+    """
+    The fitting loss method as FITTING_METHODS spells it: "max", "crane",
+    "3k" or "2k". Case, spaces, hyphens and underscores are ignored ("3-K" is
+    "3k"); "darby" is "3k" and "hooper" is "2k".
+
+    Raises:
+        ValueError: For any other value; the message lists the valid ones.
+    """
+    key = str(method).strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+    if key not in _FITTING_METHOD_ALIASES:
+        raise ValueError(
+            f"Unknown fitting_method {method!r}. Valid values: "
+            + ", ".join(repr(m) for m in FITTING_METHODS)
+            + " ('max' is the default: the higher of the K-factor and "
+            "equivalent-length losses)."
+        )
+    return _FITTING_METHOD_ALIASES[key]
+
+
+def nominal_size_for_bore(internal_diameter: Any) -> Optional[Diameter]:
+    """
+    The standard nominal size whose STD bore is nearest to a given bore, for
+    the fitting methods that work on the nominal size when a pipe was given
+    by its bore only. A tie goes to the smaller size. None when the bore is
+    not a Diameter, or lies outside the STD bores of the table (smaller than
+    the NPS 1/8 bore or larger than the NPS 48 bore).
+    """
+    if not isinstance(internal_diameter, Diameter):
+        return None
+    d_mm = internal_diameter.to_base() * 1000.0
+    bores = sorted(
+        (od - 2 * schedules["STD"], nps)
+        for nps, (od, schedules) in _PIPE_DIMENSIONS_MM.items()
+        if "STD" in schedules
+    )
+    tol = _NOMINAL_MATCH_TOL_M * 1000.0
+    if not bores or d_mm < bores[0][0] - tol or d_mm > bores[-1][0] + tol:
+        return None
+    # min() keeps the first of equal gaps, and the list runs from small to large.
+    return Diameter(min(bores, key=lambda b: abs(b[0] - d_mm))[1], "in")
+
+
+def get_crane_friction_factor(nominal_diameter: Any) -> Optional[float]:
+    """
+    Crane's friction factor fT of clean commercial steel pipe in the zone of
+    complete turbulence, for a standard nominal size (NPS or DN, see
+    `find_nominal_size`). None when the size is not standard or not in the
+    table (below 1/2 in, above 24 in, and NPS 3 1/2).
+
+    Source: Crane Technical Paper No. 410M (1999), page A-26.
+    """
+    size = find_nominal_size(nominal_diameter)
+    if size is None:
+        return None
+    return CRANE_FRICTION_FACTORS.get(size.original_value)
+
+
+def get_crane_k_factor(fitting_type: str, nominal_diameter: Any) -> Optional[float]:
+    """
+    Resistance coefficient K of one fitting by Crane Technical Paper No. 410M
+    (1999), pages A-26 to A-29: K = n fT, with fT of the fitting's nominal
+    size, or a fixed K for entrances and exits. Crane uses this K for all
+    flow conditions, laminar flow included (page 2-11).
+
+    None when the fitting is not in CRANE_K_TABLE, or when it needs fT and
+    the size has none.
+    """
+    row = CRANE_K_TABLE.get(str(fitting_type).lower())
+    if row is None:
+        return None
+    kind, value, _ = row
+    if kind == "K":
+        return float(value)
+    ft = get_crane_friction_factor(nominal_diameter)
+    return None if ft is None else value * ft
+
+
+def k_3k(k1: float, ki: float, kd: float, reynolds_number: Any, nominal_size_in: float) -> float:
+    """
+    Darby 3-K resistance coefficient, K = K1 / Re + Ki * (1 + Kd / Dn^0.3),
+    with Dn the nominal size in inches. With Re not above zero the K1 / Re
+    term is left out (there is no flow, so no loss either way).
+    """
+    k = ki * (1.0 + kd / float(nominal_size_in) ** 0.3)
+    re = float(getattr(reynolds_number, "value", reynolds_number))
+    return k + k1 / re if re > 0 else k
+
+
+def k_2k(k1: float, k_inf: float, reynolds_number: Any, internal_diameter_in: float) -> float:
+    """
+    Hooper 2-K resistance coefficient, K = K1 / Re + Kinf * (1 + 1 / ID),
+    with ID the internal diameter in inches (Perry's Chemical Engineers'
+    Handbook, 9th ed., Eq. 6-96). With Re not above zero the K1 / Re term is
+    left out.
+    """
+    k = k_inf * (1.0 + 1.0 / float(internal_diameter_in))
+    re = float(getattr(reynolds_number, "value", reynolds_number))
+    return k + k1 / re if re > 0 else k
+
+
+def get_3k_factor(
+    fitting_type: str, reynolds_number: Any, nominal_diameter: Any
+) -> Optional[float]:
+    """
+    Resistance coefficient K of one fitting by the Darby 3-K method (`k_3k`),
+    with the constants of DARBY_3K_TABLE and the nominal size (NPS or DN, see
+    `find_nominal_size`). None when the fitting is not in the table or the
+    size is not a standard nominal size.
+    """
+    row = DARBY_3K_TABLE.get(str(fitting_type).lower())
+    size = find_nominal_size(nominal_diameter)
+    if row is None or size is None:
+        return None
+    k1, ki, kd, _ = row
+    return k_3k(k1, ki, kd, reynolds_number, size.original_value)
+
+
+def get_2k_factor(
+    fitting_type: str, reynolds_number: Any, internal_diameter: Any
+) -> Optional[float]:
+    """
+    Resistance coefficient K of one fitting by the Hooper 2-K method (`k_2k`),
+    with the constants of HOOPER_2K_TABLE and the internal diameter (a
+    Diameter, or a number in metres). None when the fitting is not in the
+    table.
+    """
+    row = HOOPER_2K_TABLE.get(str(fitting_type).lower())
+    if row is None:
+        return None
+    k1, k_inf, _ = row
+    d_m = (internal_diameter.to_base() if isinstance(internal_diameter, Diameter)
+           else float(internal_diameter))
+    return k_2k(k1, k_inf, reynolds_number, d_m / 0.0254)
+
 
 def get_nominal_dia_from_internal_dia(internal_diameter: Diameter, schedule: str = "STD") -> Optional[Diameter]:
     """
