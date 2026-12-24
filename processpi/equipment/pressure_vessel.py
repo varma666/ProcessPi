@@ -16,6 +16,8 @@ The module supports:
 - Volume and volume-check calculations.
 - Nozzle / manhole storage.
 - Hydrotest pressure, UG-99(b) with the stress ratio for ASME.
+- Maximum allowable working pressure (MAWP) of the thickness provided: the
+  pressure the shell and the heads can each carry, and the lowest of them.
 - Estimated external area and weight.
 - CalculationBase compatibility.
 
@@ -602,6 +604,25 @@ def _cone_half_angle_degrees(angle: Any) -> float:
     return alpha
 
 
+HYDROTEST_BASES = ("design_pressure", "mawp")
+
+
+def _normalize_hydrotest_basis(basis: Any = "design_pressure") -> str:
+    """Pressure the hydrotest factor multiplies: design pressure or MAWP."""
+
+    text = str(
+        "design_pressure" if basis is None else basis
+    ).strip().lower().replace(" ", "_")
+
+    if text not in HYDROTEST_BASES:
+        raise ValueError(
+            f"hydrotest_basis must be one of {list(HYDROTEST_BASES)}, "
+            f"got {basis!r}."
+        )
+
+    return text
+
+
 def _normalize_standard(std: Any = "ASME") -> str:
     """Normalize a pressure-vessel design standard name."""
 
@@ -871,10 +892,42 @@ class PressureVesselResults:
             f"Shell thickness req : {fmt('shell_required_thickness', 'mm')}",
             f"Head thickness req  : {fmt('head_required_thickness', 'mm')}",
             f"Selected thickness  : {fmt('selected_thickness', 'mm')}",
+        ]
+        if d.get("provided_thickness") is not None:
+            lines.append(
+                f"Provided thickness  : {fmt('provided_thickness', 'mm')}"
+                + (
+                    f" (heads {fmt('provided_head_thickness', 'mm')})"
+                    if d.get("provided_head_thickness") is not None
+                    else ""
+                )
+            )
+        if d.get("mawp") is not None:
+            governing_plate = (
+                "mawp_head_thickness"
+                if d.get("mawp_limiting_component") == "head"
+                else "mawp_thickness"
+            )
+            lines.append(
+                f"MAWP hot, corroded  : {fmt('mawp', 'bar')}"
+                f" ({d.get('mawp_limiting_component')} governs,"
+                f" {fmt(governing_plate, 'mm')} plate)"
+            )
+        if d.get("mawp_new_cold") is not None:
+            lines.append(
+                f"MAWP new, cold      : {fmt('mawp_new_cold', 'bar')}"
+                f" ({d.get('mawp_new_cold_limiting_component')} governs)"
+            )
+        lines += [
             f"Hydrotest pressure  : {fmt('hydrotest_pressure', 'bar')}"
             + (
                 f" (stress ratio {d['hydrotest_stress_ratio']:.4g})"
                 if d.get("hydrotest_stress_ratio") is not None
+                else ""
+            )
+            + (
+                ", on the MAWP"
+                if d.get("hydrotest_basis") == "mawp"
                 else ""
             ),
             f"Internal volume     : {fmt('internal_volume', 'm3')}",
@@ -1114,6 +1167,29 @@ class PressureVessel(CalculationBase):
         ) <= 0.0:
             raise ValueError(
                 "crown_radius must be greater than zero."
+            )
+
+        # Thickness actually provided, for the MAWP (optional).
+        for key in ("provided_thickness", "provided_head_thickness"):
+            provided = inputs.get(key)
+
+            if provided is not None and _value(
+                provided,
+                key,
+                "m",
+            ) <= corrosion_allowance:
+                raise ValueError(
+                    f"{key} must be greater than the corrosion allowance."
+                )
+
+        hydrotest_basis = _normalize_hydrotest_basis(
+            inputs.get("hydrotest_basis", "design_pressure")
+        )
+
+        if hydrotest_basis == "mawp" and std != "ASME":
+            raise ValueError(
+                "hydrotest_basis='mawp' is the UG-99(b) basis and needs "
+                "std='ASME'. The IS 2825 test-pressure rule is not evaluated."
             )
 
         density = float(
@@ -1704,6 +1780,442 @@ class PressureVessel(CalculationBase):
         )
 
     # ------------------------------------------------------------------------
+    # MAXIMUM ALLOWABLE WORKING PRESSURE
+    # ------------------------------------------------------------------------
+
+    def _normalized_head_type(self) -> str:
+        head = self.head_type
+
+        return {
+            "2:1_ellipsoidal": "ellipsoidal",
+            "2:1 ellipsoidal": "ellipsoidal",
+            "elliptical": "ellipsoidal",
+            "hemisphere": "hemispherical",
+            "flat_head": "flat",
+        }.get(
+            head,
+            head,
+        )
+
+    def _shell_pressure_capacity(
+        self,
+        thickness_m: float,
+        stress_pa: float,
+    ) -> float:
+        """
+        Pressure (Pa) the shell carries with a pressure thickness t: the
+        thickness formula of `shell_thickness` (cylinder) or
+        `spherical_shell_thickness` (sphere) solved for P.
+
+        Cylinder:
+            t = P R / (S E - 0.6 P)
+            t S E - 0.6 P t = P R
+            P = S E t / (R + 0.6 t)
+
+        Sphere:
+            t = P R / (2 S E - 0.2 P)
+            2 S E t - 0.2 P t = P R
+            P = 2 S E t / (R + 0.2 t)
+
+        R is the inside radius the thickness formulas use.
+        """
+
+        radius = _value(
+            self.inputs.get(
+                "diameter",
+                self.inputs.get("inside_diameter"),
+            ),
+            "diameter",
+            "m",
+        ) / 2.0
+
+        stress_efficiency = stress_pa * float(
+            self.inputs.get(
+                "joint_efficiency",
+                1.0,
+            )
+        )
+
+        if self.vessel_type == "spherical":
+            return (
+                2.0
+                * stress_efficiency
+                * thickness_m
+                / (radius + 0.2 * thickness_m)
+            )
+
+        return (
+            stress_efficiency
+            * thickness_m
+            / (radius + 0.6 * thickness_m)
+        )
+
+    def _head_pressure_capacity(
+        self,
+        thickness_m: float,
+        stress_pa: float,
+    ) -> float:
+        """
+        Pressure (Pa) a head carries with a pressure thickness t: each
+        branch of `head_thickness` solved for P.
+
+        2:1 ellipsoidal:
+            t = P D / (2 S E - 0.2 P)      ->  P = 2 S E t / (D + 0.2 t)
+
+        Hemispherical:
+            t = P R / (2 S E - 0.2 P)      ->  P = 2 S E t / (R + 0.2 t)
+
+        Torispherical (crown radius L, knuckle radius 0.06 L):
+            t = 0.885 P L / (S E - 0.1 P)
+            t S E - 0.1 P t = 0.885 P L    ->  P = S E t / (0.885 L + 0.1 t)
+
+        Conical (half apex angle a):
+            t = P D / (2 cos(a) (S E - 0.6 P))
+            2 t cos(a) S E - 1.2 t cos(a) P = P D
+                                           ->  P = 2 S E t cos(a)
+                                                   / (D + 1.2 t cos(a))
+
+        Flat (the screening expression of `head_thickness`):
+            t = 0.55 D sqrt(P / (S E))     ->  P = S E (t / (0.55 D))^2
+
+        D, R and L are the inside dimensions the thickness formulas use.
+        """
+
+        diameter = _value(
+            self.inputs.get(
+                "diameter",
+                self.inputs.get("inside_diameter"),
+            ),
+            "diameter",
+            "m",
+        )
+
+        stress_efficiency = stress_pa * float(
+            self.inputs.get(
+                "joint_efficiency",
+                1.0,
+            )
+        )
+
+        normalized = self._normalized_head_type()
+
+        if normalized == "ellipsoidal":
+            return (
+                2.0
+                * stress_efficiency
+                * thickness_m
+                / (diameter + 0.2 * thickness_m)
+            )
+
+        if normalized == "hemispherical":
+            return (
+                2.0
+                * stress_efficiency
+                * thickness_m
+                / (diameter / 2.0 + 0.2 * thickness_m)
+            )
+
+        if normalized == "flat":
+            return (
+                stress_efficiency
+                * (thickness_m / (0.55 * diameter)) ** 2
+            )
+
+        if normalized == "torispherical":
+            crown_radius = _value(
+                self.inputs.get(
+                    "crown_radius",
+                    Length(diameter, "m"),
+                ),
+                "crown_radius",
+                "m",
+            )
+
+            return (
+                stress_efficiency
+                * thickness_m
+                / (0.885 * crown_radius + 0.1 * thickness_m)
+            )
+
+        if normalized == "conical":
+            cos_alpha = cos(
+                radians(
+                    _cone_half_angle_degrees(
+                        self.inputs.get("cone_half_angle")
+                    )
+                )
+            )
+
+            return (
+                2.0
+                * stress_efficiency
+                * thickness_m
+                * cos_alpha
+                / (diameter + 1.2 * thickness_m * cos_alpha)
+            )
+
+        raise ValueError(
+            f"Unsupported head type '{self.head_type}'."
+        )
+
+    def _selected_standard_thickness(self) -> Length:
+        """The standard thickness `design()` selects for shell and heads."""
+
+        if self.vessel_type == "spherical":
+            shell_required = self.spherical_shell_thickness()
+            head_required = shell_required
+        else:
+            shell_required = self.shell_thickness()
+            head_required = self.head_thickness()
+
+        return self.select_standard_thickness(
+            Length(
+                max(
+                    _value(
+                        shell_required,
+                        "shell required thickness",
+                        "mm",
+                    ),
+                    _value(
+                        head_required,
+                        "head required thickness",
+                        "mm",
+                    ),
+                ),
+                "mm",
+            )
+        )
+
+    def _mawp_condition(
+        self,
+        stress: Pressure,
+        temperature: Temperature,
+        shell_thickness_m: float,
+        head_thickness_m: Optional[float],
+    ) -> Dict[str, Any]:
+        """Component pressures and their minimum for one condition."""
+
+        stress_pa = (
+            _value(
+                stress,
+                "allowable stress",
+                "psi",
+            )
+            * 6894.757293168
+        )
+
+        components = {
+            "shell": self._shell_pressure_capacity(
+                shell_thickness_m,
+                stress_pa,
+            ),
+        }
+
+        if head_thickness_m is not None:
+            components["head"] = self._head_pressure_capacity(
+                head_thickness_m,
+                stress_pa,
+            )
+
+        limiting = min(
+            components,
+            key=components.get,
+        )
+
+        # The cylinder formula holds while t <= R/2, which is the same
+        # limit as P <= 0.385 S E (see `ug27_cylinder_validity`).
+        within_ug27_range = None
+
+        if self.vessel_type != "spherical" and self.std == "ASME":
+            radius = _value(
+                self.inputs.get(
+                    "diameter",
+                    self.inputs.get("inside_diameter"),
+                ),
+                "diameter",
+                "m",
+            ) / 2.0
+
+            within_ug27_range = shell_thickness_m <= radius / 2.0
+
+        return {
+            "temperature": temperature,
+            "allowable_stress": stress,
+            "shell_pressure_thickness": Length(
+                shell_thickness_m * 1000.0,
+                "mm",
+            ),
+            "head_pressure_thickness": (
+                Length(
+                    head_thickness_m * 1000.0,
+                    "mm",
+                )
+                if head_thickness_m is not None
+                else None
+            ),
+            "shell": Pressure(
+                components["shell"],
+                "Pa",
+            ),
+            "head": (
+                Pressure(
+                    components["head"],
+                    "Pa",
+                )
+                if "head" in components
+                else None
+            ),
+            "mawp": Pressure(
+                components[limiting],
+                "Pa",
+            ),
+            "limiting_component": limiting,
+            "shell_within_ug27_range": within_ug27_range,
+        }
+
+    def mawp(
+        self,
+        thickness: Any = None,
+        head_thickness: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        Maximum allowable working pressure (MAWP) of the thickness provided.
+
+        The MAWP of a vessel is the maximum pressure permissible at its top
+        at the designated temperature. It is the least of the values found
+        for its parts, and the pressure of a part is found by the design
+        formulas with the corrosion allowance left out of the metal
+        thickness (46 CFR 54.10-5(a) and (b), which reproduces UG-98).
+
+        ``thickness`` is the nominal (new) thickness of the shell, corrosion
+        allowance included. It defaults to the ``provided_thickness`` input
+        and, without one, to the standard thickness `design()` selects.
+        ``head_thickness`` is the nominal thickness of the heads and
+        defaults to the ``provided_head_thickness`` input, then to the
+        shell thickness. Plain numbers are metres.
+
+        The pressure of each part is the thickness formula this module
+        already uses for it, solved for P (the algebra is in
+        `_shell_pressure_capacity` and `_head_pressure_capacity`). So the
+        thickness required at P = MAWP is the thickness provided, with the
+        same joint efficiency, inside dimensions and corrosion allowance.
+
+        Two conditions are reported:
+
+        - ``hot_corroded``: allowable stress at the design temperature,
+          corrosion allowance removed from the thickness. This is the MAWP.
+        - ``new_cold``: allowable stress at ``test_temperature`` (default
+          20 C), full nominal thickness. 46 CFR 54.10-5(c): an MAWP may be
+          found for more than one temperature, each with its own stress
+          value. It keeps the corrosion allowance in the thickness, so it
+          is the pressure the new vessel can carry cold, not the MAWP for
+          service. ``None`` for IS 2825 materials, whose tables have no
+          ambient value.
+
+        Not included: the static head of the contents (the module has no
+        liquid density or elevation, so the parts are not adjusted to the
+        top of the vessel), loadings other than pressure, nozzles and
+        flanges, and external pressure.
+        """
+
+        corrosion_allowance = _value(
+            self.inputs.get(
+                "corrosion_allowance",
+                Length(0, "mm"),
+            ),
+            "corrosion_allowance",
+            "m",
+        )
+
+        if thickness is None:
+            thickness = self.inputs.get("provided_thickness")
+
+        if thickness is None:
+            thickness = self._selected_standard_thickness()
+            basis = "selected standard thickness"
+        else:
+            basis = "provided thickness"
+
+        shell_nominal = _value(
+            thickness,
+            "thickness",
+            "m",
+        )
+
+        if self.vessel_type == "spherical":
+            # A sphere has no heads: the shell is the only part.
+            head_nominal = None
+        else:
+            if head_thickness is None:
+                head_thickness = self.inputs.get("provided_head_thickness")
+
+            head_nominal = (
+                shell_nominal
+                if head_thickness is None
+                else _value(
+                    head_thickness,
+                    "head_thickness",
+                    "m",
+                )
+            )
+
+        for label, nominal in (
+            ("thickness", shell_nominal),
+            ("head_thickness", head_nominal),
+        ):
+            if nominal is not None and nominal <= corrosion_allowance:
+                raise ValueError(
+                    f"{label} must be greater than the corrosion allowance."
+                )
+
+        hot_corroded = self._mawp_condition(
+            self.allowable_stress(),
+            self.design_temperature,
+            shell_nominal - corrosion_allowance,
+            (
+                head_nominal - corrosion_allowance
+                if head_nominal is not None
+                else None
+            ),
+        )
+
+        if self.std == "ASME":
+            new_cold = self._mawp_condition(
+                get_allowable_stress(
+                    self.material,
+                    self.test_temperature,
+                    self.std,
+                ),
+                self.test_temperature,
+                shell_nominal,
+                head_nominal,
+            )
+        else:
+            new_cold = None
+
+        return {
+            "thickness": Length(
+                shell_nominal * 1000.0,
+                "mm",
+            ),
+            "head_thickness": (
+                Length(
+                    head_nominal * 1000.0,
+                    "mm",
+                )
+                if head_nominal is not None
+                else None
+            ),
+            "thickness_basis": basis,
+            "corrosion_allowance": Length(
+                corrosion_allowance,
+                "m",
+            ),
+            "hot_corroded": hot_corroded,
+            "new_cold": new_cold,
+        }
+
+    # ------------------------------------------------------------------------
     # VOLUME
     # ------------------------------------------------------------------------
 
@@ -2032,26 +2544,66 @@ class PressureVessel(CalculationBase):
         pressure_bar = pressure / 100000.0
         pressure_psi = pressure / 6894.757293168
 
-        # UG-99(b): 1.3 x pressure x lowest stress ratio (S test / S design).
-        # MAWP is not calculated in this module, so the design pressure is
-        # used for it, as before.
+        # MAWP of the thickness provided (the selected standard thickness
+        # unless `provided_thickness` is given).
+        mawp = self.mawp()
+        mawp_hot = mawp["hot_corroded"]
+        mawp_cold = mawp["new_cold"]
+
+        mawp_pa = _value(
+            mawp_hot["mawp"],
+            "MAWP",
+            "Pa",
+        )
+
+        mawp_cold_pa = (
+            _value(
+                mawp_cold["mawp"],
+                "MAWP",
+                "Pa",
+            )
+            if mawp_cold is not None
+            else None
+        )
+
+        # UG-99(b): 1.3 x MAWP x lowest stress ratio (S test / S design).
+        # By default the design pressure stands in for the MAWP, as before;
+        # hydrotest_basis="mawp" uses the MAWP calculated above.
+        hydrotest_basis = _normalize_hydrotest_basis(
+            self.inputs.get("hydrotest_basis", "design_pressure")
+        )
+
         hydrotest = self.hydrotest_stress_ratio()
         hydrotest_factor = 1.3 * (
             hydrotest["ratio"] if hydrotest["ratio"] is not None else 1.0
         )
 
-        hydrotest_pressure = Pressure(
-            hydrotest_factor * pressure,
-            "Pa",
-        )
+        if hydrotest_basis == "mawp":
+            hydrotest_pressure = Pressure(
+                hydrotest_factor * mawp_pa,
+                "Pa",
+            )
 
-        hydrotest_pressure_bar = (
-            hydrotest_factor * pressure_bar
-        )
+            hydrotest_pressure_bar = (
+                hydrotest_factor * mawp_pa / 100000.0
+            )
 
-        hydrotest_pressure_psi = (
-            hydrotest_factor * pressure_psi
-        )
+            hydrotest_pressure_psi = (
+                hydrotest_factor * mawp_pa / 6894.757293168
+            )
+        else:
+            hydrotest_pressure = Pressure(
+                hydrotest_factor * pressure,
+                "Pa",
+            )
+
+            hydrotest_pressure_bar = (
+                hydrotest_factor * pressure_bar
+            )
+
+            hydrotest_pressure_psi = (
+                hydrotest_factor * pressure_psi
+            )
 
         diameter_m = _value(
             self.inputs.get(
@@ -2249,6 +2801,25 @@ class PressureVessel(CalculationBase):
                     "thickness is not valid."
                 )
 
+        if mawp_pa < pressure * (1.0 - 1.0e-9):
+            warnings.append(
+                "The thickness provided gives a MAWP of "
+                f"{mawp_pa / 1e5:.4g} bar "
+                f"({mawp_hot['limiting_component']} governs), below the "
+                f"design pressure of {pressure_bar:.4g} bar."
+            )
+
+        if (
+            mawp_hot["shell_within_ug27_range"] is False
+            and (ug27_validity is None or ug27_validity["valid"])
+        ):
+            warnings.append(
+                "The shell thickness provided is above half the inside "
+                "radius, outside the UG-27(c)(1) range (t <= R/2): the "
+                "shell MAWP is not valid, the thick-wall formulas of "
+                "Appendix 1-2 apply."
+            )
+
         if self.std == "ASME":
             design_basis = (
                 "Preliminary ASME VIII-1 internal-pressure screening: "
@@ -2342,6 +2913,60 @@ class PressureVessel(CalculationBase):
 
             "selected_thickness": selected,
 
+            "provided_thickness": (
+                mawp["thickness"]
+                if mawp["thickness_basis"] == "provided thickness"
+                else None
+            ),
+            "provided_head_thickness": (
+                mawp["head_thickness"]
+                if self.inputs.get("provided_head_thickness") is not None
+                and mawp["head_thickness"] is not None
+                else None
+            ),
+
+            "mawp": mawp_hot["mawp"],
+            "mawp_bar": mawp_pa / 100000.0,
+            "mawp_psi": mawp_pa / 6894.757293168,
+            "mawp_limiting_component": mawp_hot["limiting_component"],
+            "mawp_shell": mawp_hot["shell"],
+            "mawp_head": mawp_hot["head"],
+            "mawp_thickness": mawp["thickness"],
+            "mawp_head_thickness": mawp["head_thickness"],
+            "mawp_thickness_basis": mawp["thickness_basis"],
+
+            "mawp_new_cold": (
+                mawp_cold["mawp"]
+                if mawp_cold is not None
+                else None
+            ),
+            "mawp_new_cold_bar": (
+                mawp_cold_pa / 100000.0
+                if mawp_cold_pa is not None
+                else None
+            ),
+            "mawp_new_cold_psi": (
+                mawp_cold_pa / 6894.757293168
+                if mawp_cold_pa is not None
+                else None
+            ),
+            "mawp_new_cold_limiting_component": (
+                mawp_cold["limiting_component"]
+                if mawp_cold is not None
+                else None
+            ),
+            "mawp_new_cold_shell": (
+                mawp_cold["shell"]
+                if mawp_cold is not None
+                else None
+            ),
+            "mawp_new_cold_head": (
+                mawp_cold["head"]
+                if mawp_cold is not None
+                else None
+            ),
+            "mawp_details": mawp,
+
             "specified_volume": specified_volume,
             "internal_volume": internal_volume,
             "volume_check": volume_check,
@@ -2368,6 +2993,7 @@ class PressureVessel(CalculationBase):
             "hydrotest_pressure": hydrotest_pressure,
             "hydrotest_pressure_bar": hydrotest_pressure_bar,
             "hydrotest_pressure_psi": hydrotest_pressure_psi,
+            "hydrotest_basis": hydrotest_basis,
             "hydrotest_test_temperature": hydrotest["test_temperature"],
             "hydrotest_stress_ratio": hydrotest["ratio"],
             "hydrotest_allowable_stress_test": hydrotest["allowable_stress_test"],
@@ -2513,4 +3139,5 @@ __all__ = [
     "STANDARD_ALIASES",
     "MATERIAL_STANDARD",
     "normalize_standard",
+    "HYDROTEST_BASES",
 ]
