@@ -112,19 +112,22 @@ def test_cooler_warnings_describe_the_reported_geometry():
 
 
 def _cycling_cooler():
-    """The benzene cooler at 27 000 kg/h benzene and 80 000 kg/h water, sized
-    from the tabulated U; it cycles between 212, 216 and 224 tubes. (The
+    """The benzene cooler at 31 000 kg/h benzene and 92 000 kg/h water, sized
+    from the tabulated U; it cycles between 256 and 268 tubes. (The
     benzene condenser cycled between 192 and 280 tubes while its vapour
-    density was the 25 C liquid one; it no longer cycles.)"""
+    density was the 25 C liquid one; it no longer cycles. Nor does the cooler
+    at 27 000 and 80 000 kg/h used here before, which cycled between 212, 216
+    and 224 tubes: since 4c54b3b takes the Sieder-Tate mu_w from the
+    component its U is lower and it settles on 224 tubes.)"""
     engine = HeatExchangerEngine().fit(
         hot_in=MaterialStream("hot_in", component=Benzene(),
                               temperature=Temperature(90, "C"),
-                              mass_flow=MassFlowRate(27000, "kg/h")),
+                              mass_flow=MassFlowRate(31000, "kg/h")),
         hot_out=MaterialStream("hot_out", component=Benzene(),
                                temperature=Temperature(30, "C")),
         cold_in=MaterialStream("cold_in", component=Water(),
                                temperature=Temperature(15, "C"),
-                               mass_flow=MassFlowRate(80000, "kg/h")),
+                               mass_flow=MassFlowRate(92000, "kg/h")),
         cold_out=MaterialStream("cold_out", component=Water()),
         shell_dp=Pressure(1, "bar"), tube_dp=Pressure(1, "bar"), mode="design",
     )
@@ -132,10 +135,14 @@ def _cycling_cooler():
 
 
 def test_cycle_keeps_the_warnings_of_the_pass_it_settles_on():
-    """The cooler settles on 212 tubes out of a 212/216/224 cycle. The warnings
-    reported must be those of the 212-tube pass, plus the cycle warning."""
+    """The cooler settles on 256 tubes out of a 256/268 cycle (212 out of
+    212/216/224 for the flows used before 4c54b3b). The warnings reported
+    must be those of the 256-tube pass, plus the cycle warning."""
     data = _cycling_cooler()
-    assert data["tube_count"] == 212
+    # Before: assert data["tube_count"] == 212
+    assert data["tube_count"] == 256
+    # The pass it settled on is not the last one of the loop.
+    assert [key[0] for key in data["geometry_history"]][-1] == 268
     assert any("U cycles between tube counts" in w for w in data["warnings"])
     _assert_velocity_warnings_match(data)
 
