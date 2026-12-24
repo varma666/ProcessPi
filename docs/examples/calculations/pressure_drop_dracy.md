@@ -64,5 +64,5 @@ print(f"Pressure Drop: {pressure_drop.to('psi')}")
 ## Output
 ```py
 # Output
-Pressure Drop: 1.859664 psi
+Pressure Drop: 2.121725 psi
 ```
