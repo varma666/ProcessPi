@@ -173,6 +173,82 @@ How it is calculated:
   `hydrotest_allowable_stress_test`. With `std="IS2825"` the ratio is not
   applied (1.3 x design pressure, with a warning).
 
+## Liquid volume at a level
+
+`volume()` gives the whole inside volume. With a liquid level it gives the
+liquid up to that level:
+
+```python
+vessel = PressureVessel(
+    vessel_type="horizontal",
+    head_type="ellipsoidal",
+    design_pressure=Pressure(10, "bar"),
+    design_temperature=Temperature(150, "C"),
+    diameter=Diameter(1.2),
+    length=Length(4),
+    corrosion_allowance=Length(3, "mm"),
+    material="sa-516-70",
+    joint_efficiency=0.85,
+)
+print(vessel.volume())                    # 4.976283 m3
+print(vessel.volume(Length(0.4, "m")))    # 1.437319 m3
+print(vessel.volume(Length(0.6, "m")))    # 2.488141 m3, half full
+print(vessel.internal_height())           # 1.2 m, the highest level
+```
+
+Where the level is measured from:
+
+| Vessel | Level is measured from | Highest level |
+|---|---|---|
+| horizontal | the bottom of the shell | the diameter |
+| vertical | the bottom of the bottom head | the straight length plus both head depths |
+| spherical | the bottom | the diameter |
+
+For a vertical vessel, `datum="tangent"` measures the level from the bottom
+tangent line instead (the bottom head is then full):
+
+```python
+tower = PressureVessel(
+    vessel_type="vertical",
+    head_type="ellipsoidal",
+    design_pressure=Pressure(10, "bar"),
+    design_temperature=Temperature(150, "C"),
+    diameter=Diameter(1.2),
+    length=Length(4),
+    material="sa-516-70",
+)
+print(tower.internal_height())                           # 4.6 m
+print(tower.volume(Length(0.2, "m")))                    # 0.117286 m3, inside the bottom head
+print(tower.volume(Length(1.5, "m")))                    # 1.583363 m3
+print(tower.volume(Length(1.2, "m"), datum="tangent"))   # 1.583363 m3, the same level
+```
+
+With the engine, give `liquid_level` (and `liquid_level_datum` if needed) to
+`fit()`. The results then have `liquid_volume`, `liquid_fill_fraction` and
+`internal_height`, and the summary has one more line:
+
+```text
+Internal volume     : 4.976 m3
+Liquid volume       : 1.437 m3 at a level of 0.4 m (28.88% full)
+```
+
+The heads are counted from their real shape, the same shape the thickness
+and weight calculations use:
+
+| Head | Depth | Volume of one head |
+|---|---|---|
+| flat | 0 | 0 |
+| hemispherical | R | 2 π R³ / 3 |
+| 2:1 ellipsoidal | R / 2 | π R³ / 3 |
+| conical, half apex angle α | R / tan α | π R³ / (3 tan α) |
+| torispherical, crown radius L, knuckle r = 0.06 L | L - (L - r) cos β, with sin β = (R - r) / (L - r) | crown cap plus knuckle (0.0810 D³ for L = D) |
+
+Every case is exact geometry in closed form, with one exception: the heads
+of a horizontal vessel with torispherical heads have no closed form, so
+they are integrated numerically over the exact head profile (Simpson's rule,
+400 intervals; within 1e-11 of a much finer integration in the checks made
+for a 2 m by 6 m vessel).
+
 ## Scope
 
 The implementation is preliminary internal-pressure sizing based on UG-27(c)(1),
