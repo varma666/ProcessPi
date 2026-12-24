@@ -1,5 +1,3 @@
-from numbers import Real
-
 from .base import Variable
 
 class HeatFlux(Variable):
@@ -24,10 +22,14 @@ class HeatFlux(Variable):
     }
 
     def __init__(self, value, units="W/m2"):
-        # The sign check that used to be here also turned away anything that
-        # is not a number (a unit object, a string); that part is kept.
-        if not isinstance(value, Real):
-            raise TypeError(f"Heat flux must be a number, got {type(value).__name__}")
+        # The sign check that used to be here (`if value < 0`) also turned away
+        # anything that cannot be compared with a number (a unit object, a
+        # string). The comparison is kept for that effect only, so the values
+        # accepted are the ones accepted before plus the negative ones.
+        try:
+            bool(value < 0)
+        except TypeError:
+            raise TypeError(f"Heat flux must be a number, got {type(value).__name__}") from None
         if units not in self._conversion:
             raise TypeError(f"{units} is not a valid unit for HeatFlux")
         base_value = value * self._conversion[units]

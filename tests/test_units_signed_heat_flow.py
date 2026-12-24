@@ -15,7 +15,9 @@ ones:
 """
 
 import math
+from decimal import Decimal
 
+import numpy as np
 import pytest
 
 from processpi.calculations.heat_transfer import (
@@ -33,7 +35,7 @@ from processpi.calculations.heat_transfer import (
 )
 from processpi.equipment.flash import FlashDrum
 from processpi.streams import EnergyStream
-from processpi.units import Area, Dimensionless, HeatFlow, HeatFlux, Power, Pressure, Temperature
+from processpi.units import Area, Dimensionless, HeatFlow, HeatFlux, Length, Power, Pressure, Temperature
 
 SIGMA = 5.670374419e-8  # W/m2.K4, the value the calculations use
 
@@ -202,3 +204,105 @@ def test_flash_drum_takes_a_cooling_duty_as_heat_flow():
     drum = FlashDrum("D-1", pressure=Pressure(1, "atm"), duty_w=HeatFlow(-100, "kW"))
     assert drum.duty_w == -100000.0
     assert drum.duty_w == FlashDrum("D-2", pressure=Pressure(1, "atm"), duty_w=-1.0e5).duty_w
+
+
+# ---------------------------------------------------------------------------
+# The values accepted are the ones accepted before, plus the negative ones
+# ---------------------------------------------------------------------------
+#
+# The removed check was `if value < 0: raise ValueError(...)`. Besides the sign
+# rule it decided, as a side effect, what counts as a value at all. That part
+# must not move: each case below is what the constructors did before the sign
+# rule was removed (run against master), stored value included.
+
+KILO = {HeatFlow: "kW", HeatFlux: "kW/m2", Power: "kW"}
+CLASSES = pytest.mark.parametrize("cls", [HeatFlow, HeatFlux, Power], ids=lambda c: c.__name__)
+
+
+@CLASSES
+def test_a_decimal_is_accepted_and_stays_a_decimal(cls):
+    q = cls(Decimal("5"))
+    assert type(q.value) is Decimal and q.value == Decimal("5")
+    assert type(q.original_value) is Decimal and q.original_value == Decimal("5")
+
+    q = cls(Decimal("5"), KILO[cls])        # the kilo factor is the integer 1000
+    assert type(q.value) is Decimal and q.value == Decimal("5000")
+    assert q.original_value == Decimal("5")
+
+
+@CLASSES
+def test_a_zero_dimensional_array_is_accepted(cls):
+    q = cls(np.array(5.0))
+    assert type(q.value) is np.float64 and q.value == 5.0
+    assert isinstance(q.original_value, np.ndarray) and q.original_value.shape == ()
+
+    q = cls(np.array(5.0), KILO[cls])
+    assert type(q.value) is np.float64 and q.value == 5000.0
+    assert q.original_value == 5.0
+
+
+@CLASSES
+def test_a_one_element_array_is_accepted(cls):
+    q = cls(np.array([5.0]))
+    assert isinstance(q.value, np.ndarray) and q.value.shape == (1,) and q.value[0] == 5.0
+    assert isinstance(q.original_value, np.ndarray) and q.original_value.shape == (1,)
+
+    q = cls(np.array([5.0]), KILO[cls])
+    assert isinstance(q.value, np.ndarray) and q.value.shape == (1,) and q.value[0] == 5000.0
+    assert q.original_value[0] == 5.0
+
+
+@CLASSES
+@pytest.mark.parametrize(
+    "value",
+    [np.float64(5), np.float32(5), np.int64(5), 0, 0.0],
+    ids=["float64", "float32", "int64", "zero_int", "zero_float"],
+)
+def test_number_like_scalars_are_accepted(cls, value):
+    q = cls(value)
+    assert q.value == value
+    assert type(q.value) is type(value)
+
+
+@CLASSES
+def test_a_bool_is_accepted_as_before(cls):
+    """`True < 0` is False; the stored value is True * 1, the integer 1."""
+    q = cls(True)
+    assert q.value == 1 and type(q.value) is int
+
+
+@CLASSES
+def test_nan_is_accepted_as_before(cls):
+    """`nan < 0` is False, so the old check let NaN through; it still does."""
+    assert math.isnan(cls(float("nan")).value)
+
+
+@CLASSES
+@pytest.mark.parametrize(
+    "bad",
+    ["5", "", None, 1j, [5], Dimensionless(5), Length(5), HeatFlow(5), Power(5)],
+    ids=["str", "empty_str", "None", "complex", "list", "Dimensionless", "Length", "HeatFlow", "Power"],
+)
+def test_what_cannot_be_compared_with_a_number_raises_type_error(cls, bad):
+    """TypeError, the exception type the old `value < 0` raised for each of these."""
+    with pytest.raises(TypeError):
+        cls(bad)
+    with pytest.raises(TypeError):
+        cls(bad, KILO[cls])
+
+
+@CLASSES
+@pytest.mark.parametrize("value", [np.array([1.0, 2.0]), np.array([])], ids=["two_elements", "empty"])
+def test_an_array_without_a_single_truth_value_raises_value_error(cls, value):
+    """ValueError from numpy, as before: `if array < 0` has no single truth value."""
+    with pytest.raises(ValueError):
+        cls(value)
+
+
+@CLASSES
+def test_the_same_kinds_of_value_can_now_be_negative(cls):
+    assert cls(Decimal("-5"), KILO[cls]).value == Decimal("-5000")
+    assert cls(np.array(-5.0)).value == -5.0
+    assert cls(np.array([-5.0]), KILO[cls]).value[0] == -5000.0
+    assert cls(np.float64(-5)).value == -5.0
+    assert cls(float("-inf")).value == float("-inf")
