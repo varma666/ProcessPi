@@ -469,6 +469,102 @@ critical temperature (`ValueError`); two can.
 The outlet temperature is not checked against the range of the property
 correlations, and the model has no solid phase.
 
+## ComponentSeparator
+
+`ComponentSeparator(name, split_fractions, default_split=0.0, temperature=None, pressure=None, outlet_names=None)`
+is a "black box" separator: inlet `in`, two outlets, and for each component
+the fraction of it that goes to the first outlet. It stands for a separation
+whose result is known or wanted (a recovery, a purity) before the equipment
+is designed: a membrane, an absorber, a dryer, a column still to be sized. It
+is a mass and energy balance; how the separation is done is not modelled.
+
+- `split_fractions`: `{component: fraction to the first outlet}`, each from 0
+  to 1. A component is named as the other units name it (ignoring case,
+  spaces and punctuation, or by its class name) or given as its class or an
+  instance. Components not named take `default_split` (default 0: they go to
+  the second outlet). A named component that is not in the inlet is skipped,
+  with a warning.
+- Outlets: `out1` and `out2`, or the two `outlet_names`. Every species
+  balances exactly: the first outlet takes s n of a component's molar flow n,
+  the second n - s n.
+- Each outlet has the inlet's temperature and pressure unless `temperature`
+  or `pressure` says otherwise: one value for both outlets, or a dict by
+  outlet name (`temperature={"out1": Temperature(40, "C")}`).
+- The phase of each outlet is found at its own state, with the `FlashDrum`
+  equilibrium. An outlet can be liquid, gas or two-phase (then `phase` is
+  `"two-phase"` and `stream.vapor_fraction` holds the molar vapour fraction,
+  as for a `Valve` outlet). An outlet that receives nothing has zero flow and
+  the inlet's composition.
+- `data["duty_w"]` is the heat added, in W: the enthalpy of the outlets less
+  that of the inlet (Perry's steady-flow energy balance, 8th ed.,
+  Eq. (4-150), p. 4-14, with no shaft work), worked out with the `FlashDrum`
+  energy balance. Mixing is ideal there, so a split at the inlet's
+  temperature and in the inlet's phase takes no heat, and neither does a
+  change of pressure alone.
+- `data` also has `split_fractions` (the fraction used for each component of
+  the inlet) and, by outlet name, `temperatures`, `pressures`, `phases`,
+  `vapor_fractions`, `mass_flows`, `molar_flows` and `compositions`.
+
+### Example: recovering aromatics from a gas
+
+A hydrogen-rich gas at 120 C and 5 atm carries 10 % benzene and 10 % toluene
+(mole). A recovery unit, not yet designed, takes 99 % of each into a liquid;
+both outlets leave at 40 C.
+
+```python
+from processpi.components import Benzene, Hydrogen, Methane, Mixture, Toluene
+from processpi.equipment import ComponentSeparator
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(120, "C"), Pressure(5, "atm")
+feed = MaterialStream(
+    "feed",
+    component=Mixture({Hydrogen: 0.6, Methane: 0.2, Benzene: 0.1, Toluene: 0.1},
+                      temperature=t, pressure=p, phase="gas"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="gas",
+)
+liquid, gas = MaterialStream("liquid"), MaterialStream("gas")
+
+absorber = ComponentSeparator(
+    "C-101", {"Benzene": 0.99, "Toluene": 0.99},      # to the first outlet; the rest: 0
+    outlet_names=("liquid", "gas"),
+    temperature=Temperature(40, "C"),                 # both outlets
+)
+
+fs = Flowsheet("Aromatics recovery")
+fs.connect(feed, absorber, "in")
+absorber.connect_outlet("liquid", liquid)
+absorber.connect_outlet("gas", gas)
+fs.run()
+fs.print_stream_table()
+```
+
+```
+Flowsheet: Aromatics recovery
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+feed          -               C-101:in        gas        120.00   5.0663     2.1443        100  Hydrogen 0.6000, Methane 0.2000, Benzene 0.1000, Toluene 0.1000
+liquid        C-101:liquid    -               liquid      40.00   5.0663     1.6855       19.8  Benzene 0.5000, Toluene 0.5000
+gas           C-101:gas       -               gas         40.00   5.0663    0.45883       80.2  Hydrogen 0.7481, Methane 0.2494, Benzene 0.0012, Toluene 0.0012
+```
+
+| `absorber.data` key | Value |
+|---|---|
+| `split_fractions` | Hydrogen 0.0, Methane 0.0, Benzene 0.99, Toluene 0.99 |
+| `phases` | liquid: `"liquid"`, gas: `"gas"` |
+| `vapor_fractions` | liquid: 0.0, gas: 1.0 |
+| `duty_w` | -1075.6 kW |
+
+The duty is the gas cooled from 120 C to 40 C and the 19.8 mol/s of
+aromatics condensed at 40 C.
+
+The unit does not check that a real separation can reach the split asked
+for. In this model a component above its critical temperature (hydrogen and
+methane here) does not dissolve: sent to a liquid outlet, it leaves that
+outlet two-phase.
+
 ## Recycle loops
 
 `Flowsheet.run()` groups the units into loops and tears one stream in each
