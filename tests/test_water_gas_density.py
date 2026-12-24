@@ -26,7 +26,9 @@ from processpi.constants import R_UNIVERSAL
 from processpi.equipment import FlashDrum
 from processpi.equipment.heatexchangers import HeatExchangerEngine
 from processpi.streams import MaterialStream
-from processpi.units import MassFlowRate, MolarFlowRate, Pressure, Temperature, VolumetricFlowRate
+from processpi.units import (
+    Density, MassFlowRate, MolarFlowRate, Pressure, Temperature, Viscosity, VolumetricFlowRate,
+)
 
 M_WATER = 18.015e-3     # kg/mol, Water.molecular_weight
 ATM = 101325.0          # Pa
@@ -217,3 +219,19 @@ def test_the_exchanger_designs_a_steam_side_on_the_vapour_density():
     # Before: 918.129068.
     assert hot["density_kg_m3"] == pytest.approx(ideal_gas_density(3.0e5, hot["temperature_K"]), rel=1e-9)
     assert hot["density_kg_m3"] < 5.0
+
+
+# ----------------------------------------------------------------------------
+# A density given to the component
+# ----------------------------------------------------------------------------
+
+def test_a_density_given_to_water_is_returned():
+    # Component.density returns a density given to the component, as
+    # Water(density=..., viscosity=...) in processpi/pipelines/example.txt
+    # expects. Water's override returned its correlation instead: 994.679028.
+    water = Water(density=Density(998, "kg/m3"), viscosity=Viscosity(1.0, "cP"))
+    assert water.density().to("kg/m3").value == 998.0
+    assert water.viscosity().to("Pa·s").value == pytest.approx(1.0e-3)
+    # In either phase, like the base class.
+    vapour = Water(temperature=Temperature(120, "C"), density=Density(0.6, "kg/m3"), phase="gas")
+    assert vapour.density().to("kg/m3").value == 0.6

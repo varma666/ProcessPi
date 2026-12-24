@@ -29,8 +29,9 @@ class Water(Component):
         # The correlation below is the liquid's. In the gas phase the density
         # is Component.density's (ideal gas law), as for every other
         # component: water vapour at 120 C and 1 atm came out at 942.6 kg/m3
-        # here, where the ideal gas law gives 0.558.
-        if temperature is None and self.phase() == "gas":
+        # here, where the ideal gas law gives 0.558. A density given to the
+        # component is Component.density's too: Water(density=...) ignored it.
+        if temperature is None and (self._density is not None or self.phase() == "gas"):
             return super().density()
         temperature = temperature or self.temperature
         Tr = temperature.value / self._critical_temperature.value
