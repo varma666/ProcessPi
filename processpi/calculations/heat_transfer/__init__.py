@@ -8,6 +8,7 @@ from .convection_heat_loss import ConvectionHeatLoss
 from .crossflow_tube import CrossFlowSingleTube
 from .fourier import FourierNumber
 from .fourierlaw import FourierLaw
+from .grashof import GrashofNumber
 from .heat_exchanger import (
     ConvectiveCoefficient,
     DarcyPressureDrop,
@@ -56,6 +57,7 @@ __all__ = [
     "CrossFlowSingleTube",
     "FourierNumber",
     "FourierLaw",
+    "GrashofNumber",
     "HeatExchangerArea",
     "LMTD",
     "NewtonCooling",

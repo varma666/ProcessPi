@@ -11,6 +11,7 @@
   raised TypeError on every call.
 - ConductionHeatLoss and EntropyChange compared a raw input with 0 in their
   validators, so a `Length` thickness or a `Temperature` raised TypeError.
+- GrashofNumber was not exported from processpi.calculations.heat_transfer.
 """
 
 import math
@@ -175,3 +176,27 @@ def test_entropy_change_with_temperature_objects():
 def test_entropy_change_still_refuses_zero_kelvin(t_initial):
     with pytest.raises(ValueError, match="Temperatures must be > 0 K"):
         EntropyChange(mass=1, specific_heat=4180, temp_initial=t_initial, temp_final=320)
+
+
+# ---------------------------------------------------------------------------
+# GrashofNumber export
+# ---------------------------------------------------------------------------
+
+def test_grashof_number_is_exported():
+    import processpi.calculations.heat_transfer as heat_transfer
+
+    assert "GrashofNumber" in heat_transfer.__all__
+    from processpi.calculations.heat_transfer import GrashofNumber, RayleighNumber
+
+    # Gr = g beta dT L^3 / nu^2
+    #    = 9.81 * (1/300) * 20 * 0.5^3 / (1.6e-5)^2
+    #    = 0.08175 / 2.56e-10 = 3.1934e8
+    gr = GrashofNumber(g=9.81, beta=1 / 300, dT=20, L=0.5, nu=1.6e-5).calculate()
+    assert gr.value == pytest.approx(3.1934e8, rel=1e-4)
+
+    # Perry 8th, p. 5-8: Ra = beta dT g x^3 / (nu alpha) and Pr = nu / alpha,
+    # so Ra = Gr Pr. With Pr = 0.7, alpha = nu / 0.7:
+    alpha = 1.6e-5 / 0.7
+    ra_perry = (1 / 300) * 20 * 9.81 * 0.5**3 / (1.6e-5 * alpha)
+    ra = RayleighNumber(Gr=gr, Pr=0.7).calculate()
+    assert ra.value == pytest.approx(ra_perry)
