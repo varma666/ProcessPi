@@ -2077,15 +2077,24 @@ class ShellAndTubeHX(HeatExchanger):
         report = {}
         for side, props in (("tube", tube), ("shell", shell)):
             mu_wall = self._wall_viscosity(side)
+            spec_name = f"{self._side_stream_name(side)}_wall_viscosity"
+            if mu_wall is None:
+                basis = "assumed phi = 1 (no wall viscosity given)"
+            elif self.specs.get(spec_name) is not None:
+                basis = spec_name
+            else:
+                # Estimated, not given: say so, and at which temperature.
+                # This read "<stream>_wall_viscosity", the name of the spec,
+                # although the user had given none.
+                t_wall = getattr(self, "_estimated_wall_temperature_k", None)
+                basis = "component viscosity at the estimated wall temperature" + (
+                    f" ({t_wall:.2f} K)" if t_wall is not None else ""
+                )
             report[side] = {
                 "phi": self._sieder_tate_phi(side, props),
                 "mu_bulk": props["viscosity"],
                 "mu_wall": mu_wall,
-                "basis": (
-                    f"{self._side_stream_name(side)}_wall_viscosity"
-                    if mu_wall is not None
-                    else "assumed phi = 1 (no wall viscosity given)"
-                ),
+                "basis": basis,
             }
         report["applied_to"] = [
             "Kern shell-side Nusselt number",
