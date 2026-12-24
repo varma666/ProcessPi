@@ -68,6 +68,12 @@ compatibility.
 - `ug27_validity` reports whether the cylindrical shell is inside the range of
   the UG-27(c)(1) formula (t <= R/2 and P <= 0.385 S E); outside it a warning
   says the Appendix 1-2 thick-wall rules apply.
+- The internal volume is the cylinder plus two heads of the shape the
+  thickness formulas assume, without a straight flange. A conical head is a
+  cone of the given `cone_half_angle`, pi R^3 / (3 tan a) per head. A
+  torispherical head has the crown radius (`crown_radius`, default the
+  inside diameter) and a knuckle radius of 0.06 times it: 0.0810 D^3 per
+  head for the default.
 - The weight estimate uses the surface area of the chosen heads (flat,
   ellipsoidal, torispherical, hemispherical or conical).
 - The hydrotest pressure follows UG-99(b): 1.3 x pressure x the stress ratio,
