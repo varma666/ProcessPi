@@ -8,7 +8,9 @@ same `fit()` / `run()` interface as the pipeline and heat exchanger engines.
 It runs the Fenske-Underwood-Gilliland-Kirkbride shortcut (any number of
 components), checks a binary design by McCabe-Thiele stepping, and then sizes
 a tray column: overall efficiency, actual trays, diameter, tray-section
-height and the condenser and reboiler duties.
+height and the condenser and reboiler duties. At that diameter it works out
+the sieve tray hydraulics: pressure drop per tray and over the column,
+downcomer backup and the weep point.
 
 ```python
 from processpi.components import Benzene, Toluene
@@ -75,7 +77,7 @@ Temperatures and duties
 Condenser           : 80.73 C
 Top stage           : 81.65 C
 Reboiler            : 109.74 C
-Condenser duty      : 1041.6 kW
+Condenser duty      : 1041.7 kW
 Reboiler duty       : 1124.5 kW
 
 Column sizing (tray column)
@@ -85,6 +87,17 @@ Bottom  F_LV 0.092, C_sb 0.094 m/s, u_flood 1.539 m/s, D 1.116 m
 Column diameter     : 1.116 m (governed by the bottom section)
 Tray spacing        : 0.60 m, design at 80 % of flooding
 Tray section height : 18.00 m (without top and bottom allowances)
+
+Tray hydraulics (sieve trays)
+-----------------------------
+Holes               : 12.7 mm, 10.0 % of the active area (0.743 m2); tray 2.0 mm thick
+Weir                : 50 mm high, 0.853 m long; downcomer clearance 37 mm
+Top     u_hole 13.20 m/s, dry 65.0 mm, liquid 22.4 mm, total 87.4 mm = 0.698 kPa per tray
+Bottom  u_hole 14.26 m/s, dry 85.3 mm, liquid 30.4 mm, total 115.7 mm = 0.887 kPa per tray
+Top     64 % of flood; downcomer backup 301 mm of 650 mm; weep point at u_hole 4.98 m/s
+Bottom  80 % of flood; downcomer backup 392 mm of 650 mm; weep point at u_hole 4.89 m/s
+Column pressure drop: 23.39 kPa (17 trays at 0.698 kPa, 13 trays at 0.887 kPa)
+Bottom pressure     : 1.2471 bar (not fed back to the design)
 
 Assumptions
 -----------
@@ -96,6 +109,15 @@ Assumptions
 - Tray spacing 0.6 m (default).
 - Design at 80 % of flooding (default).
 - Downcomer area 12 % of column area (default).
+- Sieve trays, single pass, straight segmental downcomers: active area = column area less two downcomer areas; hydraulic gradient and weir constriction factor neglected.
+- Hole diameter 12.7 mm (default).
+- Hole area 10 % of the active area (default).
+- Weir height 50 mm (default).
+- Weir length from the downcomer area, as the chord of its segment (default).
+- Tray thickness 2 mm (default).
+- Downcomer clearance 37 mm (13 mm below the weir height, at least 12.7 mm) (default).
+- Downcomer froth density 0.5 (default).
+- Tray pressure drop is reported only: the equilibrium, temperatures and diameter keep the uniform column pressure, which is read as the top pressure for the bottom pressure.
 ```
 
 Every number is also in `result.data` (or `result["key"]`), as ProcessPI unit
@@ -127,6 +149,13 @@ These are the keyword arguments of `fit()` (and of `DistillationColumn`).
 | `downcomer_area_fraction` | Default 0.12. |
 | `surface_tension` | N/m; default 0.020, the reference value of Fair's correlation. |
 | `flooding_k_factor` | Tray-geometry factor on the flooding velocity; default 1.0. |
+| `hole_diameter` | Sieve tray hole diameter; default 12.7 mm. Lengths are `Length` objects or metres. |
+| `hole_area_fraction` | Hole area over active area; default 0.10. |
+| `weir_height` | Outlet weir height; default 50 mm. |
+| `weir_length` | Outlet weir length; default the chord of the downcomer segment, from `downcomer_area_fraction` and the diameter. |
+| `tray_thickness` | Default 2 mm. |
+| `downcomer_clearance` | Gap under the downcomer apron; default 13 mm less than the weir height, at least 12.7 mm. |
+| `downcomer_froth_density` | Relative froth density in the downcomer; default 0.5. |
 | `condenser` | `"internal"` (default) or `"external"`: see [External condenser and reboiler](#external-condenser-and-reboiler). |
 | `reboiler` | `"internal"` (default) or `"external"`. |
 
@@ -242,6 +271,116 @@ temperature is held to 0.1 mK, so the column's bubble point satisfies
 &Sigma; K x = 1 to about 10<sup>-6</sup>; near the toluene end K is close to 1 and
 the flash magnifies that.
 
+## Tray hydraulics
+
+With `components` the column also checks its trays: single-pass sieve trays
+with straight segmental downcomers, at the column diameter. The top section is
+worked out at the top-tray loads and the bottom section at the reboiler loads,
+the same two points the diameter is sized for. The section that does not set
+the diameter runs below the design fraction of flood, and the summary says by
+how much.
+
+All heads are in mm of clear tray liquid:
+
+| Quantity | Relation |
+|----------|----------|
+| Hole velocity | U<sub>h</sub> = vapour volume flow / hole area; hole area = `hole_area_fraction` x active area; active area = column area less two downcomer areas |
+| Dry tray drop | h<sub>d</sub> = (50.8 / C<sub>v</sub><sup>2</sup>) (&rho;<sub>G</sub> / &rho;<sub>L</sub>) U<sub>h</sub><sup>2</sup>, with C<sub>v</sub> = 0.74 (A<sub>h</sub>/A<sub>a</sub>) + exp[0.29 (t<sub>t</sub>/d<sub>h</sub>) - 0.56] |
+| Weir crest | h<sub>ow</sub> = 664 (Q / L<sub>w</sub>)<sup>2/3</sup> (Francis; Q in m<sup>3</sup>/s, L<sub>w</sub> in m) |
+| Liquid head | h'<sub>L</sub> = &beta; (h<sub>w</sub> + h<sub>ow</sub>), with &beta; = 0.0825 ln(Q / L<sub>w</sub>) - 0.269 ln(F<sub>h</sub>) + 1.679 and F<sub>h</sub> = U<sub>h</sub> &rho;<sub>G</sub><sup>0.5</sup> |
+| Tray pressure drop | h<sub>t</sub> = h<sub>d</sub> + h'<sub>L</sub>; in Pa, &rho;<sub>L</sub> g h<sub>t</sub> |
+| Downcomer backup | h<sub>dc</sub> = h<sub>t</sub> + h<sub>w</sub> + h<sub>ow</sub> + h<sub>da</sub>, with h<sub>da</sub> = 165.2 (Q / A<sub>da</sub>)<sup>2</sup> under the apron; aerated backup h<sub>dc</sub> / &phi;<sub>dc</sub> must stay below tray spacing + weir height |
+| Weep point | dry tray drop 5.08 + 0.067 (h<sub>w</sub> + h<sub>ow</sub>) mm; the design dry drop should be at least 1.3 times this |
+
+The column pressure drop is the number of trays above the feed tray times the
+top-section tray drop, plus the feed tray and the trays below it times the
+bottom-section one. The bottom pressure is the column pressure, read as the
+top pressure, plus that drop.
+
+The pressure drop is **reported only**. The equilibrium, the temperatures, the
+duties and the diameter still use one pressure top to bottom, so none of the
+other results changes with the tray geometry. If the bottom pressure matters
+(vacuum columns, heat-sensitive bottoms), compare `result["bottom_pressure"]`
+with the pressure you gave.
+
+`result["tray_geometry"]` holds the geometry used and the downcomer, active
+and hole areas. `result["tray_hydraulics"]["top"]` and `["bottom"]` hold, per
+section: `flood_fraction`, `hole_velocity`, `hole_f_factor`,
+`discharge_coefficient`, `weir_load` (m<sup>3</sup>/(h m)), `dry_drop`,
+`weir_crest`, `aeration_factor`, `aerated_liquid_drop`, `total_drop`,
+`pressure_drop` (per tray), `apron_loss`, `downcomer_backup`,
+`downcomer_backup_aerated`, `downcomer_backup_limit`, `downcomer_backup_ok`,
+`weep_dry_drop`, `weep_hole_velocity`, `weep_ratio`, `weeping_ok`, `trays` and
+`section_pressure_drop`. `result["column_pressure_drop"]` and
+`result["bottom_pressure"]` are `Pressure` objects.
+
+A tray that fails a check gives a warning, and the summary marks the section
+`(FLOODS)` or `(WEEPS)`. There are also warnings when a load or a dimension is
+outside the charts the equations were fitted to, and when the geometry is
+outside the limits of the flooding correlation (holes above 13 mm, a weir
+above 15 % of the tray spacing, less than 10 % hole area).
+
+More hole area and a lower weir cut the pressure drop of the example by a
+quarter, and bring the weep point closer:
+
+```python
+from processpi.components import Benzene, Toluene
+from processpi.equipment import DistillationEngine
+from processpi.streams import MaterialStream
+from processpi.units import Length, MolarFlowRate, Pressure, Temperature
+
+feed = MaterialStream(
+    "Feed",
+    composition={"Benzene": 0.4, "Toluene": 0.6},
+    molar_flow=MolarFlowRate(100, "kmol/h"),
+    temperature=Temperature(95, "C"),
+    pressure=Pressure(1.01325, "bar"),
+)
+model = DistillationEngine(name="T-101")
+model.fit(
+    feed=feed,
+    components=[Benzene(), Toluene()],
+    light_key="Benzene",
+    heavy_key="Toluene",
+    distillate_lk_fraction=0.97,
+    bottoms_lk_fraction=0.02,
+    hole_area_fraction=0.12,
+    weir_height=Length(40, "mm"),
+)
+result = model.run()
+for name, tray in result["tray_hydraulics"].items():
+    print(f"{name:<6}: dry {tray['dry_drop'].to('mm').original_value:.1f} mm, "
+          f"total {tray['total_drop'].to('mm').original_value:.1f} mm, "
+          f"{tray['pressure_drop'].to('kPa').original_value:.3f} kPa per tray, "
+          f"backup {tray['downcomer_backup_aerated'].to('mm').original_value:.0f} mm, "
+          f"weeps below {tray['weep_hole_velocity'].value / tray['hole_velocity'].value * 100:.0f} % of the vapour rate")
+print(f"Column: {result['column_pressure_drop'].to('kPa').original_value:.2f} kPa, "
+      f"bottom at {result['bottom_pressure'].to('bar').original_value:.4f} bar")
+print(f"Diameter: {result['diameter'].to('m').original_value:.3f} m")
+```
+
+``` text
+top   : dry 43.2 mm, total 64.6 mm, 0.516 kPa per tray, backup 237 mm, weeps below 45 % of the vapour rate
+bottom: dry 56.7 mm, total 86.2 mm, 0.660 kPa per tray, backup 323 mm, weeps below 41 % of the vapour rate
+Column: 17.35 kPa, bottom at 1.1868 bar
+Diameter: 1.116 m
+```
+
+### Tray geometry defaults
+
+Each default is a value the sources give as typical, and each one used is
+listed under "Assumptions".
+
+| Spec | Default | Why |
+|------|---------|-----|
+| `hole_diameter` | 12.7 mm | "Use 1/2 in for normal service" (Handbook of Chemical Engineering Calculations, p. 8.15); 13 mm holes "are very common" (Perry, p. 14-31) |
+| `hole_area_fraction` | 0.10 | Typically 8 to 12 % of the bubbling area (Perry, pp. 14-31, 14-32); "about 10% being preferred" (Ludwig, p. 179) |
+| `weir_height` | 50 mm | "Usually set at 40 to 80 mm" (Perry, p. 14-29) |
+| `tray_thickness` | 2 mm | 14 gauge: "most perforated trays are fabricated from 14-gauge stainless steel or 12-gauge carbon-steel plates" (Handbook of Chemical Engineering Calculations, p. 8.15) |
+| `downcomer_clearance` | weir height less 13 mm | Common practice (Perry, p. 14-31); never less than 12.7 mm (Handbook of Chemical Engineering Calculations, p. 8.15) |
+| `downcomer_froth_density` | 0.5 | Perry Table 14-6: 0.6 for low-foaming systems down to 0.3 for amines and glycols |
+| `weir_length` | chord of the downcomer | Geometry: 0.764 of the diameter for a 12 % downcomer |
+
 ## Methods and sources
 
 | Step | Method | Source |
@@ -252,10 +391,15 @@ the flash magnifies that.
 | Feed stage | Kirkbride | OpenExamPrep |
 | Overall efficiency | O'Connell, 0.503 (&mu;<sub>L</sub> &alpha;)<sup>-0.226</sup> | M. Duss, R. Taylor, *Chem. Eng. Prog.*, July 2018, eq. (2) |
 | Flooding velocity | Fair, C<sub>sb</sub> from the Lygeros-Magoulas fit, (&sigma;/0.02)<sup>0.2</sup> correction | C. A. P. Souza et al., *Ind. Eng. Chem. Res.* 64 (2025) 2256, eqs. (1)-(3), (5), Table 1 |
+| Tray pressure drop | Orifice equation for the dry tray, Francis weir crest, aeration factor | *Perry's Chemical Engineers' Handbook*, 8th ed., Section 14, eqs. (14-100) to (14-102), (14-106) to (14-109), pp. 14-42 to 14-44 |
+| Downcomer backup | Pressure balance over the downcomer, froth density | Perry, eqs. (14-92), (14-93), (14-112), Table 14-6, pp. 14-39, 14-44 |
+| Weep point | Dry tray drop at the weep point, after Mayfield et al. | E. E. Ludwig, *Applied Process Design for Chemical and Petrochemical Plants*, vol. 2, 3rd ed., p. 187 |
 
 The OpenExamPrep worked example (ethane/propane/n-butane/n-pentane) is
 reproduced in `tests/test_distillation_shortcut.py` and
-`tests/test_distillation_column.py`.
+`tests/test_distillation_column.py`. Perry's Example 11 (pressure drop of a
+sieve tray, 56.4 mm of liquid) is reproduced in
+`tests/test_distillation_tray_hydraulics.py`, to +1.3 %.
 
 ## Limits
 
@@ -265,7 +409,12 @@ reproduced in `tests/test_distillation_shortcut.py` and
 - Components whose vapour-pressure constants are inconsistent with their
   critical point are refused with an error rather than used.
 - Constant molar overflow and a uniform column pressure; duties from latent
-  heats only.
+  heats only. The tray pressure drop is reported, not fed back into the
+  equilibrium.
 - Tray columns only; packed columns are not covered yet.
+- Tray hydraulics are for single-pass sieve trays. The hydraulic gradient
+  across the tray and the weir constriction factor are neglected, and there
+  is no entrainment or weep-rate estimate, only the weep point. Valve and
+  bubble-cap trays are not covered.
 - The tray-section height leaves out the top disengagement space and the
   bottom sump.
