@@ -137,8 +137,11 @@ def test_one_shell_crossflow_area_everywhere():
 
 def test_shell_velocity_belongs_to_the_shell_diameter_returned():
     """A shell diameter adjustment must carry its velocity with it."""
-    # A very large cold flow keeps the velocity above the limit for all 10 passes,
-    # so the loop ends on an adjustment rather than on a break.
+    # A very large cold flow, far too fast in the 0.5 m shell it starts from.
+    # The loop used to make at most ten 10% adjustments, which kept this flow
+    # above the limit on all ten, so it ended on an adjustment and a warning.
+    # 4c54b3b solves the diameter for the velocity band instead, so the same
+    # flow now ends inside the band and without the warning.
     hx = _hx(cold_flow_kg_h=6_000_000.0)
     cold = hx._stream_props(hx.cold_in)
 
@@ -149,7 +152,35 @@ def test_shell_velocity_belongs_to_the_shell_diameter_returned():
     area = hx._shell_crossflow_area(ds_out, 0.4 * ds_out, TUBE_PITCH, TUBE_OD)
     assert v_shell == pytest.approx((cold["m_dot"] / cold["density"]) / area, rel=1e-9)
     assert ds_out > 0.5  # it did adjust
-    assert any("HYDRAULIC_WARNING" in w for w in hx._warnings)
+    # Before 4c54b3b:
+    #   assert any("HYDRAULIC_WARNING" in w for w in hx._warnings)
+    v_min, v_max = hx._velocity_bands()["shell"]
+    assert (v_min, v_max) == (0.5, 1.5)
+    assert v_min <= v_shell <= v_max
+    assert not any("HYDRAULIC_WARNING" in w for w in hx._warnings)
+
+
+def test_shell_too_slow_in_its_smallest_shell_keeps_that_shell_and_warns():
+    """The end the solver of 4c54b3b still warns on: a flow too small to reach
+    the band even in the smallest shell that holds the bundle. The shell is
+    not shrunk under the bundle, and the velocity returned is that shell's."""
+    hx = _hx(cold_flow_kg_h=6_000.0)
+    cold = hx._stream_props(hx.cold_in)
+
+    _, v_shell, _, ds_out, tube_passes = _quiet(
+        hx._check_velocities, GEOMETRY, hx._stream_props(hx.hot_in), cold, 2, 1, 0.5
+    )
+
+    bundle = hx._calculate_bundle_diameter(GEOMETRY["tube_count"], TUBE_OD, tube_passes)
+    assert ds_out == pytest.approx(hx._calculate_shell_diameter(bundle), rel=1e-12)
+    assert bundle < ds_out < 0.5  # it did adjust, down to the smallest shell
+    area = hx._shell_crossflow_area(ds_out, 0.4 * ds_out, TUBE_PITCH, TUBE_OD)
+    assert v_shell == pytest.approx((cold["m_dot"] / cold["density"]) / area, rel=1e-9)
+    assert v_shell < hx._velocity_bands()["shell"][0]
+    warned = [w for w in hx._warnings if "HYDRAULIC_WARNING" in w]
+    assert len(warned) == 1
+    assert f"Shell velocity {v_shell:.3f} m/s is outside the 0.5-1.5 m/s target" in warned[0]
+    assert f"minimum feasible shell diameter is {ds_out:.4f} m" in warned[0]
 
 
 def test_tube_wall_resistance_is_the_cylindrical_form():

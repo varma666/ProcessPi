@@ -23,6 +23,7 @@ The bands are those of `_get_velocity_limits`; no limit is changed here.
 
 import contextlib
 import io
+import math
 
 import pytest
 
@@ -152,11 +153,36 @@ def test_docs_benzene_condenser_is_sized_on_the_condenser_band():
     assert _band(results, "tube") == (0.6, 2.0)
     # Before: 120 tubes, 35.81 m2, 2.330 m/s in the tubes (above the 2.0 m/s
     # rate() allows a condenser's coolant) and 29.07 m/s in the shell.
-    assert results["tube_count"] == 140
-    assert _w(results["Area"], "m2") == pytest.approx(41.783, abs=1e-3)
-    assert _velocity(results, "tube") == pytest.approx(1.997, abs=1e-3)
-    assert _velocity(results, "shell") == pytest.approx(25.587, abs=1e-3)
-    # The pressure drops still exceed the page's 0.5 bar limits, as before.
+    #
+    # 4c54b3b then changed two steps of the design loop, and both act here.
+    # (1) When the tube pressure drop is over its limit the loop takes fewer
+    # tube passes: 4 -> 2 (the tube dP was 83.2 kPa at 4 passes against the
+    # page's 50 kPa; it is 14.0 kPa at 2).
+    # (2) The shell diameter is solved for the velocity band instead of grown
+    # in 10% steps. When the smallest shell that holds the bundle is too fast,
+    # the solver brackets upward from 1.25 times that shell in factors of 1.5
+    # and takes the first bracket that is inside the band: here
+    # 1.25 x 1.5^2 x 0.3392 m = 0.9539 m, round a 0.3192 m bundle.
+    # Before both: 140 tubes, 4 passes, 41.783 m2, 1.997 m/s in the tubes and
+    # 25.587 m/s in a 0.7292 m shell:
+    #   assert results["tube_count"] == 140
+    #   assert _w(results["Area"], "m2") == pytest.approx(41.783, abs=1e-3)
+    #   assert _velocity(results, "tube") == pytest.approx(1.997, abs=1e-3)
+    #   assert _velocity(results, "shell") == pytest.approx(25.587, abs=1e-3)
+    assert results["tube_count"] == 126
+    assert results["tube_passes"] == 2
+    assert "tube_passes_for_dp:4->2" in results["optimization_actions"]
+    assert _w(results["Area"], "m2") == pytest.approx(37.605, abs=1e-3)
+    assert _velocity(results, "tube") == pytest.approx(1.110, abs=1e-3)
+    assert _velocity(results, "shell") == pytest.approx(14.953, abs=1e-3)
+    assert _w(results["shell_diameter"], "m") == pytest.approx(1.25 * 1.5 ** 2 * 0.33917, abs=1e-4)
+    # Both velocities are inside the bands the condenser is sized on.
+    assert 0.6 <= _velocity(results, "tube") <= 2.0
+    assert 10.0 <= _velocity(results, "shell") <= 30.0
+    # The tube pressure drop is now inside the page's 0.5 bar limit; the shell
+    # one still exceeds it, so the verdict is as before.
+    assert _w(results["tube_dp"], "Pa") == pytest.approx(14_036, rel=1e-4)
+    assert _w(results["shell_dp"], "Pa") > 50_000.0
     assert results["status"] == "PRESSURE_DROP_FAILURE"
 
 
@@ -168,7 +194,10 @@ def test_engine_auto_selected_condenser_is_designed_as_one():
     results = _quiet(hx.run).data
     assert results["hx_type_selection"]["hx_type"] == "condenser"
     assert _band(results, "tube") == (0.6, 2.0)
-    assert results["tube_count"] == 140
+    # The condenser of the test above: 140 tubes at 4 passes before 4c54b3b
+    # took the tube passes down to 2 for the tube pressure drop.
+    assert results["tube_count"] == 126
+    assert results["tube_passes"] == 2
 
 
 def test_service_type_survives_a_design_run():
@@ -273,14 +302,35 @@ def test_benzene_cooler_design_is_unchanged():
     results = _quiet(hx.run).data
     # design() reported no service, so the results carried "unknown".
     assert results["service"] == "cooler"
-    # Values before this change (0378aed), unchanged.
-    assert results["tube_count"] == 168
-    assert _w(results["Area"], "m2") == pytest.approx(30.083891250775856, rel=1e-9)
-    assert _velocity(results, "tube") == pytest.approx(1.996899143861168, rel=1e-9)
-    assert _velocity(results, "shell") == pytest.approx(0.5348009685683145, rel=1e-9)
+    # Values before this change (0378aed), unchanged by it. They were
+    # 168 tubes, 30.083891250775856 m2, 1.996899143861168 m/s in the tubes and
+    # 0.5348009685683145 m/s in the shell until 4c54b3b, which takes the
+    # Sieder-Tate mu_w from the component at the wall temperature where none
+    # is given (phi was 1). The benzene cooled in the shell is more viscous at
+    # the wall: phi_s = 0.9440 on Kern's h_s, the calculated U falls from
+    # 706.16 to 671.89 W/m2K and the area it needs takes 8 more tubes.
+    assert results["tube_count"] == 176
+    assert results["tube_passes"] == 4
+    assert _w(results["Area"], "m2") == pytest.approx(31.516457500812802, rel=1e-9)
+    assert _velocity(results, "tube") == pytest.approx(1.9061310009583878, rel=1e-9)
+    assert _velocity(results, "shell") == pytest.approx(0.5144894897473103, rel=1e-9)
     assert _band(results, "tube") == (1.0, 2.5)
     assert _band(results, "shell") == (0.5, 1.5)
     assert results["status"] == "MARGINAL"
+    # The cause, by hand: the wall between the water's and the benzene's mean
+    # temperatures, weighted by the film coefficients, and phi_s there.
+    water, benzene = results["property_basis"]["cold"], results["property_basis"]["hot"]
+    h_t, h_s = float(results["h_tube"]), float(results["h_shell"])
+    t_wall = (h_t * water["temperature_K"] + h_s * benzene["temperature_K"]) / (h_t + h_s)
+    mu_wall = Benzene(temperature=Temperature(t_wall, "K"), phase="liquid").viscosity().to("Pa·s").value
+    phi_s = (benzene["viscosity_Pa_s"] / mu_wall) ** 0.14
+    assert phi_s == pytest.approx(0.9440, abs=1e-4)
+    assert results["viscosity_correction"]["shell"]["phi"] == pytest.approx(phi_s, rel=1e-9)
+    assert _w(results["U_calculated"], "W/m2K") == pytest.approx(671.89, abs=0.01)
+    # The tube velocity is the 176-tube, 4-pass one.
+    flow_area = (176 / 4) * math.pi * _w(results["tube_id"], "m") ** 2 / 4.0
+    assert _velocity(results, "tube") == pytest.approx(
+        60500.0 / 3600.0 / water["density_kg_m3"] / flow_area, rel=1e-9)
 
 
 def test_steam_heater_design_is_unchanged():
@@ -299,8 +349,38 @@ def test_steam_heater_design_is_unchanged():
     )
     results = _quiet(hx.run).data
     assert results["service"] == "heater"
-    # Values before this change (0378aed), unchanged.
+    # Values before this change (0378aed), unchanged by it.
     assert results["tube_count"] == 50
     assert _w(results["Area"], "m2") == pytest.approx(14.922565104551516, rel=1e-9)
-    assert _velocity(results, "tube") == pytest.approx(2.2786477605406357, rel=1e-9)
-    assert results["status"] == "PRESSURE_DROP_FAILURE"
+    # Three later changes moved the rest:
+    # - 4c54b3b takes fewer tube passes when the tube pressure drop is over
+    #   its limit, here 2 -> 1, which halves the tube velocity
+    #   (2.2786477605406357 -> 1.1393238802703178 m/s) and brings the tube
+    #   pressure drop inside the limit: the status went from
+    #   PRESSURE_DROP_FAILURE to OVERSIZED.
+    # - 6cae1ce (#132) reports a velocity outside its band before an oversize:
+    #   the steam crosses the smallest shell that holds the bundle at
+    #   0.56 m/s, under the 10-30 m/s vapour band: HYDRAULIC_LIMITED.
+    # - 70ca6a3 (#147) gave steam its ideal-gas heat capacity (1912.5 J/kg.K
+    #   in place of the liquid's 4310.4), so the duty is 76.5 kW in place of
+    #   172.4 kW, the benzene leaves colder and is denser at its mean
+    #   temperature (875.81 kg/m3 at 295.35 K in place of 873.08 at 298.08):
+    #   1.1393238802703178 -> 1.1357673538196382 m/s.
+    # Before all three:
+    #   assert _velocity(results, "tube") == pytest.approx(2.2786477605406357, rel=1e-9)
+    #   assert results["status"] == "PRESSURE_DROP_FAILURE"
+    assert results["tube_passes"] == 1
+    assert "tube_passes_for_dp:2->1" in results["optimization_actions"]
+    assert _velocity(results, "tube") == pytest.approx(1.1357673538196382, rel=1e-9)
+    # By hand: 10 kg/s of benzene through 50 tubes in one pass.
+    benzene = results["property_basis"]["cold"]
+    assert benzene["density_kg_m3"] == pytest.approx(875.81, abs=0.01)
+    flow_area = 50 * math.pi * _w(results["tube_id"], "m") ** 2 / 4.0
+    assert _velocity(results, "tube") == pytest.approx(
+        10.0 / benzene["density_kg_m3"] / flow_area, rel=1e-9)
+    assert _w(results["Q"], "W") == pytest.approx(76_502, rel=1e-4)
+    assert _band(results, "shell") == (10.0, 30.0)
+    assert _velocity(results, "shell") == pytest.approx(0.557, abs=1e-3)
+    assert results["feasibility_summary"]["pressure_drop_ok"] is True
+    assert results["feasibility_summary"]["hydraulic_ok"] is False
+    assert results["status"] == "HYDRAULIC_LIMITED"

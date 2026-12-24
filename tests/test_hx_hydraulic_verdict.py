@@ -150,7 +150,12 @@ def test_vapour_shell_inside_its_band_is_not_an_erosion_risk():
     # place of the 0.6-2.0 m/s condenser band
     # (tests/test_hx_design_phase_change_service.py).
     assert 10.0 <= v_shell <= 30.0
-    assert v_shell == pytest.approx(25.59, abs=0.01)
+    # 4c54b3b took this condenser from 4 to 2 tube passes (tube pressure
+    # drop) and sizes its shell with a solver for the velocity band; the shell
+    # went from 0.7292 m to 0.9539 m and the velocity from 25.59 m/s
+    # (approx(25.59, abs=0.01)) to 14.95 m/s
+    # (tests/test_hx_design_phase_change_service.py).
+    assert v_shell == pytest.approx(14.95, abs=0.01)
     assert results["feasibility_summary"]["hydraulic_ok"] is True
 
     # Before: "Shell-side velocity very high. Potential shell-side erosion risk."
