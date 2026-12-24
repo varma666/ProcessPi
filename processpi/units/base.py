@@ -8,6 +8,15 @@ class Variable:
         self.value = value
         self.units = units
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # Python sets __hash__ to None on a class that defines __eq__ without
+        # __hash__, and most unit classes define their own __eq__. That left
+        # them unhashable. Their __eq__ compares the class and the base value,
+        # which is exactly what Variable.__hash__ hashes, so it is restored.
+        if cls.__dict__.get("__hash__", False) is None:
+            cls.__hash__ = Variable.__hash__
+
     def __str__(self):
         return f"{self.value} {self.units}"
 
@@ -71,7 +80,10 @@ class Variable:
         raise NotImplementedError("Override this method in subclass.")
 
     def to_base(self):
-        raise NotImplementedError("Override this method in subclass.")
+        # Every unit class stores its SI base value in `value`, so this is the
+        # base value for all of them. It raised NotImplementedError, which
+        # broke <, <=, >, >= and hash() for the classes that did not override it.
+        return self.value
 
     def from_base(self, base_value: float, target_units: str):
         raise NotImplementedError("Override this method in subclass.")

@@ -74,6 +74,27 @@ class Viscosity(Variable):
             self.viscosity_type == other.viscosity_type
         )
 
+    def _check_same_type(self, other):
+        # A dynamic viscosity (Pa·s) and a kinematic one (m2/s) have no order.
+        if isinstance(other, Viscosity) and self.viscosity_type != other.viscosity_type:
+            raise ValueError("Cannot compare viscosities of different types")
+
+    def __lt__(self, other):
+        self._check_same_type(other)
+        return super().__lt__(other)
+
+    def __le__(self, other):
+        self._check_same_type(other)
+        return super().__le__(other)
+
+    def __gt__(self, other):
+        self._check_same_type(other)
+        return super().__gt__(other)
+
+    def __ge__(self, other):
+        self._check_same_type(other)
+        return super().__ge__(other)
+
     def __repr__(self):
         return f"{self.original_value} {self.original_unit} ({self.viscosity_type})"
 

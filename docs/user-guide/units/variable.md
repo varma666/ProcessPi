@@ -68,7 +68,10 @@ The following methods are abstract and **must be overridden by subclasses** to h
 
 * to(self, target\_units: str)  
   Converts the variable to a specified target\_units.  
-* to\_base(self)  
-  Converts the variable's value to its base unit.  
 * from\_base(self, base\_value: float, target\_units: str)  
   Creates a new instance from a given base unit value.
+
+#### **Base value**
+
+* to\_base(self)  
+  Returns the value in the base unit. Every unit class stores its base (SI) value in .value, so the default returns .value and a subclass does not need to override it. The comparisons and \_\_hash\_\_ above are built on it.
