@@ -1349,8 +1349,12 @@ class ShellAndTubeHX(HeatExchanger):
         shell_velocity = getattr(self, "shell_velocity", None)
         tube_velocity = getattr(self, "tube_velocity", None)
 
-        tube_temperature = self._safe_float(tube_stream.temperature.to("C"), "tube_temperature")
-        shell_temperature = self._safe_float(shell_stream.temperature.to("C"), "shell_temperature")
+        # get_fouling_factor() takes the temperature in deg C. `.to("C")` returns
+        # an object whose `.value` is still kelvin (the number in deg C is its
+        # `.original_value`), and _safe_float() reads `.value`, so kelvin was
+        # passed: every stream counted as "above 150 C".
+        tube_temperature = self._safe_float(tube_stream.temperature.to("C").original_value, "tube_temperature")
+        shell_temperature = self._safe_float(shell_stream.temperature.to("C").original_value, "shell_temperature")
 
         # ======================================================
         # FOULING FACTORS (Rf)
