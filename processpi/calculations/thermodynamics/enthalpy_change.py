@@ -20,4 +20,7 @@ class EnthalpyChange(CalculationBase):
         T2 = self._get_value(self.inputs["temp_final"], "temp_final")        # °C or K
 
         ΔH = m * Cp * (T2 - T1)
-        return EnthalpyChange(ΔH, "J")
+        # It returned EnthalpyChange(ΔH, "J"), which is this calculation class
+        # and not a unit, so every call raised TypeError. There is no energy
+        # unit class; the result is a dict like EntropyChange's.
+        return {"enthalpy_change_J": ΔH}

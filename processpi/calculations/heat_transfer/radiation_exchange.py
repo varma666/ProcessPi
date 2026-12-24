@@ -33,8 +33,8 @@ class RadiationExchange(CalculationBase):
         sigma = 5.670374419e-8
         T1 = self._get_value(self.inputs["T1"], "temperature")
         T2 = self._get_value(self.inputs["T2"], "temperature")
-        e1 = self.inputs["epsilon1"]
-        e2 = self.inputs["epsilon2"]
+        e1 = self._get_value(self.inputs["epsilon1"], "epsilon1")
+        e2 = self._get_value(self.inputs["epsilon2"], "epsilon2")
 
         denominator = (1/e1) + (1/e2) - 1
         q = sigma * (T1**4 - T2**4) / denominator
