@@ -1,9 +1,14 @@
+from numbers import Real
+
 from .base import Variable
 
 class Power(Variable):
     """
     Represents a Power quantity.
     Default SI unit: watt (W).
+
+    The value is signed: the sign is the direction of the energy transfer. An
+    EnergyStream records a duty leaving the equipment as a negative Power.
 
     Example:
     p1 = Power(1000)           # 1000 W
@@ -21,8 +26,10 @@ class Power(Variable):
     }
 
     def __init__(self, value, units="W"):
-        if value < 0:
-            raise ValueError("Power must be a non-negative value")
+        # The sign check that used to be here also turned away anything that
+        # is not a number (a unit object, a string); that part is kept.
+        if not isinstance(value, Real):
+            raise TypeError(f"Power must be a number, got {type(value).__name__}")
         if units not in self._conversion:
             raise ValueError(f"{units} is not a valid unit for Power")
         base_value = value * self._conversion[units]

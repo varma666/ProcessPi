@@ -24,14 +24,13 @@ A class for handling heat flow measurements with automatic unit conversion.
 **Parameters:**
 
 * `value` : `float` or `int`  
-  The numeric value of the heat flow. Must be a non-negative number.  
+  The numeric value of the heat flow. It is signed: the sign is the direction of the heat flow, so a negative value is heat flowing the other way (heat removed where a positive value means heat added).  
 * `units` : `str`, default=`'W'`  
   The unit of the provided value. Must be one of the supported units.
 
 **Raises:**
 
-* **`ValueError`** : If `value` is negative.  
-* **`TypeErro`r** : If `units` is not a valid unit.
+* **`TypeError`** : If `value` is not a number, or `units` is not a valid unit.
 
 **Examples:**
 ```py
@@ -40,6 +39,11 @@ A class for handling heat flow measurements with automatic unit conversion.
 
 # Create a HeatFlow object of 5 kilowatts  
 >>> Q2 = HeatFlow(5, "kW")
+
+# A cooling duty: 5 kilowatts removed  
+>>> Q3 = HeatFlow(-5, "kW")
+>>> Q3.value
+-5000
 ```
 
 ## **Properties**

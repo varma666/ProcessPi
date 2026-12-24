@@ -1,9 +1,16 @@
+from numbers import Real
+
 from .base import Variable
 
 class HeatFlow(Variable):
     """
     Represents Heat Flow (total heat transfer rate).
     Default SI unit: W (Watts)
+
+    The value is signed: the sign is the direction of the heat flow. A
+    negative value is heat flowing the other way, for example heat removed
+    where a positive value means heat added, or a surface colder than its
+    surroundings in Q = h A (Ts - Tf).
 
     Example:
         Q = HeatFlow(5000, "W")
@@ -20,8 +27,10 @@ class HeatFlow(Variable):
     }
 
     def __init__(self, value, units="W"):
-        if value < 0:
-            raise ValueError("Heat flow cannot be negative.")
+        # The sign check that used to be here also turned away anything that
+        # is not a number (a unit object, a string); that part is kept.
+        if not isinstance(value, Real):
+            raise TypeError(f"Heat flow must be a number, got {type(value).__name__}")
         if units not in self._conversion:
             raise TypeError(f"{units} is not a valid unit for HeatFlow")
 
