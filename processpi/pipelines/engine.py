@@ -27,6 +27,7 @@ from .fittings import Fitting
 from .equipment import Equipment
 from .network import PipelineNetwork
 from .piping_costs import PipeCostModel
+from .gas_flow import check_gas_flow_inputs, gas_flow_calculation, report_gas_flow
 from ..calculations.fluids import (
     FluidVelocity, ReynoldsNumber, PressureDropDarcy, OptimumPipeDiameter, PressureDropFanning, ColebrookWhite, PressureDropHazenWilliams
 )
@@ -236,6 +237,18 @@ class PipelineEngine:
         """
         Configures engine inputs with unit-aware conversions and normalized keys.
 
+        Gas flow, `gas_flow` (case-insensitive):
+
+        - None (default): one density, the inlet's, for the whole pipe. With a
+          gas whose drop comes out above 10 % of its inlet pressure a
+          UserWarning says the result is low (Crane TP-410M, p. 1-7).
+        - "isothermal": a single pipe of given size is rated by the isothermal
+          compressible equation, Perry 8th ed. Eq. (6-114); see
+          `processpi.pipelines.gas_flow`. It needs the inlet pressure:
+          `inlet_pressure`, or the pressure of the `fluid`. Any other value,
+          a network, a pipe to be sized or the Hazen-Williams method raises
+          ValueError.
+
         Pipe size inputs (varma666/ProcessPi#108):
 
         - `nominal_diameter`: the pipe size, an NPS (Diameter(4, "in")) or a DN in
@@ -319,6 +332,8 @@ class PipelineEngine:
         self._fit_diameters()
         if self.data.get("length") is not None:
             self.data["length"] = as_length(self.data["length"], "m", "PipelineEngine length")
+        if self.data.get("gas_flow") is not None:
+            self.data["gas_flow"] = check_gas_flow_inputs(self.data)
 
         # Bind normalized attributes
         self.flowrate = self.data.get("flowrate")
@@ -2036,6 +2051,8 @@ class PipelineEngine:
             if pipe_instance.nominal_diameter is not None:
                 pipe_instance.schedule = self.data.get("schedule", pipe_instance.schedule)
             calc = self._pipe_calculation(pipe_instance, q_in)
+            # As it is, or rated as a gas with fit(gas_flow="isothermal").
+            calc = gas_flow_calculation(self, calc)
 
             D_final = self._resolve_internal_diameter(pipe_instance)
             # "pressure_drop" is already major + minor + elevation.
@@ -2080,6 +2097,7 @@ class PipelineEngine:
                     "total_dp": total_dp_pa,
                 }],
             })
+            report_gas_flow(results_out, calc)
 
         # Store consistent PipelineResults
         self._results = PipelineResults(results_out)
