@@ -83,7 +83,19 @@ class Steam(Component):
         return Pressure(vp, "Pa")
 
     def enthalpy(self) -> HeatOfVaporization:
+        """
+        Heat of vaporisation, J/kg, at the steam's temperature: saturated
+        vapour minus saturated liquid enthalpy (CoolProp, IAPWS-95). Zero at
+        and above the critical temperature, as in Component.enthalpy.
+        """
+        if self.temperature.value >= self._critical_temperature.value:
+            return HeatOfVaporization(0.0, "J/kg")
         h_liquid = CP.PropsSI('H', 'T', self.temperature.value, 'Q', 0, 'Water')
         h_vapor = CP.PropsSI('H', 'T', self.temperature.value, 'Q', 1, 'Water')
         hv = h_vapor - h_liquid
         return HeatOfVaporization(hv, "J/kg")
+
+    # Component.latent_heat is bound to Component.enthalpy (the DIPPR
+    # correlation, which needs _enthalpy_constants), not to the override
+    # above, so Steam().latent_heat() raised AttributeError.
+    latent_heat = enthalpy
