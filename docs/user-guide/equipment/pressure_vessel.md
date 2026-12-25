@@ -55,9 +55,94 @@ result = vessel.design()
 ```
 
 The result includes shell/head thicknesses, a selected standard thickness,
-volume, estimated shell weight, hydrotest pressure, nozzle/manhole records,
-and design warnings. `PressureVessels` remains an alias for backwards
-compatibility.
+the MAWP of that thickness, volume, estimated shell weight, hydrotest
+pressure, nozzle/manhole records, and design warnings. `PressureVessels`
+remains an alias for backwards compatibility.
+
+## Maximum allowable working pressure (MAWP)
+
+The design gives the thickness a pressure needs. The MAWP is the reverse:
+the pressure a given thickness can carry. The MAWP of a vessel is the lowest
+of the values found for its parts, and the pressure of a part is found with
+the corrosion allowance left out of its thickness (46 CFR 54.10-5, which
+reproduces UG-98).
+
+Every run reports it for the selected standard thickness. For the engine
+example above, `print(results.summary())` includes:
+
+```text
+Shell thickness req : 8.145 mm
+Head thickness req  : 8.123 mm
+Selected thickness  : 10 mm
+MAWP hot, corroded  : 13.58 bar (shell governs, 10 mm plate)
+MAWP new, cold      : 19.34 bar (shell governs)
+Hydrotest pressure  : 13 bar (stress ratio 1)
+```
+
+The 10 mm plate is thicker than the 8.145 mm the shell needs, so the vessel
+can carry 13.58 bar, not only the 10 bar it was designed for.
+
+| Result key | Meaning | Example |
+|---|---|---|
+| `mawp` (`mawp_bar`, `mawp_psi`) | hot and corroded: stress at the design temperature, corrosion allowance removed | 13.58 bar |
+| `mawp_shell`, `mawp_head` | the pressure each part can carry | 13.58 bar, 13.66 bar |
+| `mawp_limiting_component` | the part with the lowest pressure | `shell` |
+| `mawp_new_cold` (`_bar`, `_psi`) | new and cold: stress at `test_temperature` (default 20 °C), full thickness | 19.34 bar |
+| `mawp_thickness`, `mawp_head_thickness` | the nominal thicknesses used | 10 mm, 10 mm |
+| `mawp_details` | both conditions in full | |
+
+To rate a vessel whose thickness you know, give `provided_thickness` (shell,
+new, corrosion allowance included) and, if the heads differ,
+`provided_head_thickness`:
+
+```python
+model.fit(
+    vessel_type="horizontal",
+    head_type="ellipsoidal",
+    design_pressure=Pressure(10, "bar"),
+    design_temperature=Temperature(150, "C"),
+    diameter=Diameter(1.2),
+    length=Length(4),
+    corrosion_allowance=Length(3, "mm"),
+    material="sa-516-70",
+    joint_efficiency=0.85,
+    provided_thickness=Length(12, "mm"),
+    provided_head_thickness=Length(10, "mm"),
+    hydrotest_basis="mawp",
+)
+print(model.run().summary())
+```
+
+```text
+Selected thickness  : 10 mm
+Provided thickness  : 12 mm (heads 10 mm)
+MAWP hot, corroded  : 13.66 bar (head governs, 10 mm plate)
+MAWP new, cold      : 19.5 bar (head governs)
+Hydrotest pressure  : 17.76 bar (stress ratio 1), on the MAWP
+```
+
+A thickness below the required one gives a MAWP below the design pressure,
+and a warning says so. For a quick what-if after a run,
+`model.vessel.mawp(thickness=Length(16, "mm"))` returns both conditions for
+another thickness (for the first example: 25.07 bar hot and corroded,
+30.76 bar new and cold).
+
+How it is calculated:
+
+- Each part uses the thickness formula of the design, solved for the
+  pressure, with the same joint efficiency and inside dimensions. So the
+  thickness required at the MAWP is exactly the thickness provided. For the
+  cylinder, `t = P R / (S E - 0.6 P)` gives `P = S E t / (R + 0.6 t)`. The
+  same pressure forms are in Couper, Penney, Fair and Walas, *Chemical
+  Process Equipment: Selection and Design*, 2nd ed., Table 18.4.
+- The new and cold figure keeps the corrosion allowance in the thickness.
+  It is the pressure the new vessel can carry cold, not the MAWP for
+  service. It is `None` for IS 2825 materials (no ambient stress value).
+- The static head of the contents is not taken off: the module has no
+  liquid density or elevation. Nozzles, flanges, loadings other than
+  pressure and external pressure are not part of it either.
+- `hydrotest_basis="mawp"` bases the hydrotest on the MAWP instead of the
+  design pressure (ASME only). The default is unchanged.
 
 ## Notes
 
@@ -79,8 +164,9 @@ compatibility.
 - The hydrotest pressure follows UG-99(b): 1.3 x pressure x the stress ratio,
   the allowable stress at the test temperature over the allowable stress at
   the design temperature (never below 1). `test_temperature` is the metal
-  temperature during the test, default 20 °C. The module does not calculate
-  a MAWP, so the design pressure is used in its place. A hot vessel gets a
+  temperature during the test, default 20 °C. By default the design pressure
+  is used in place of the MAWP; `hydrotest_basis="mawp"` uses the calculated
+  MAWP instead. A hot vessel gets a
   higher test pressure: SA516-70 at 10 bar and 400 °C has a ratio of
   20.0 / 12.0 ksi = 1.667 and tests at 21.67 bar, not 13 bar. The result
   reports `hydrotest_stress_ratio`, `hydrotest_test_temperature` and
