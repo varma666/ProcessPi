@@ -698,6 +698,188 @@ The line decides what the drum does. At its outlet pressure, 3.41 bar, 9.1 %
 of the feed vaporises at 140 C (`drum.data["vapor_fraction"]`: 0.0906). At
 the pump's 5 atm the same drum would vaporise nothing.
 
+## Expander
+
+`Expander(name, outlet_pressure=None, pressure_ratio=None, efficiency=...)`
+takes shaft work out of a gas as its pressure falls (a gas turbine or
+turboexpander): inlet `in`, outlet `out`. It is the `Compressor` run the
+other way, with the same ideal-gas model and the same routines.
+
+- Give the outlet pressure, or `pressure_ratio`, which here is the inlet
+  pressure over the outlet pressure (at least 1), and the efficiency.
+- Adiabatic. The efficiency is the isentropic one of a turbine, the work
+  produced over the isentropic work, dH / (dH)_S: Perry's Chemical
+  Engineers' Handbook, 8th ed., Eq. (4-166), p. 4-16. It is the inverse of
+  the compressor's ratio, (dH)_S / dH (Eq. (4-167)): an expander produces
+  less than the isentropic work, a compressor needs more. It has no default
+  (Perry, p. 4-16: "usually range from 0.7 to 0.8"). Losses outside the gas
+  are not included; the GPSA Engineering Data Book, 12th ed. (SI), p. 13-48,
+  deducts "in the order of 2%" for shaft and bearings.
+- Ideal gas with the components' temperature-dependent ideal-gas Cp (pure,
+  or a `Mixture`). The isentropic outlet temperature T2s solves
+  integral(Cp/T dT, T1, T2s) = R ln(P2/P1) (Perry p. 4-7), which is
+  negative here, so the gas cools. The enthalpy drop is the isentropic one,
+  integral(Cp dT, T2s, T1), times the efficiency, and the outlet
+  temperature T2 (above T2s) is where the gas has given up that much.
+- `data["shaft_power_output_w"]` is the shaft power produced, in W, a
+  positive number: m times the enthalpy drop. In Perry's sign convention
+  (Eq. (4-163), Ws = dH, work done on the fluid) the shaft work of a
+  turbine is negative; this is its size. `isentropic_power_output_w` is
+  what an efficiency of 1 would give, and `isentropic_head_j_kg` the
+  isentropic enthalpy drop.
+- `data` also has `outlet_temperature`, `isentropic_outlet_temperature`,
+  `outlet_pressure`, `pressure_ratio` (inlet over outlet), `mass_flow`,
+  `molar_flow`, `efficiency`, `heat_capacity_ratio` (k = Cp/Cv at the
+  inlet), `dew_point_temperature` (of the gas at the outlet pressure;
+  `None` where the model finds none) and `below_dew_point`.
+- The outlet keeps the inlet's mass flow and composition and is written as
+  a gas. An outlet pressure above the inlet's raises `ValueError` (that is a
+  `Compressor`), and so does an inlet that is not a single-phase gas.
+- **A wet outlet.** An expander cools the gas and can take it below its dew
+  point. Condensation inside the machine is not modelled. When the outlet
+  temperature is below the dew point at the outlet pressure (Raoult's law,
+  as in `FlashDrum`), the unit warns and sets `below_dew_point`; the power
+  and the outlet temperature are then those of a gas that stays dry. An
+  adiabatic `FlashDrum` after the expander turns that outlet into the
+  vapour and liquid with the same enthalpy (second example).
+
+### Example: power from a compressed gas
+
+5 kg/s of nitrogen at 8 bar and 40 C is heated to 200 C and expanded to
+1 bar in a machine of 80 % efficiency.
+
+```python
+from processpi.components import Nitrogen
+from processpi.equipment import Expander, Heater
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MassFlowRate, Pressure, Temperature
+
+t, p = Temperature(40, "C"), Pressure(8, "bar")
+gas = MaterialStream("gas", component=Nitrogen(temperature=t, pressure=p, phase="gas"),
+                     temperature=t, pressure=p, mass_flow=MassFlowRate(5, "kg/s"), phase="gas")
+hot, exhaust = MaterialStream("hot"), MaterialStream("exhaust")
+
+preheater = Heater("E-101", temperature=Temperature(200, "C"))
+expander = Expander("EX-101", outlet_pressure=Pressure(1, "bar"), efficiency=0.8)
+
+fs = Flowsheet("Power recovery")
+fs.connect(gas, preheater, "in")
+fs.connect(hot, preheater, "out", expander, "in")
+expander.connect_outlet("out", exhaust)
+fs.run()
+fs.print_stream_table()
+```
+
+```
+Flowsheet: Power recovery
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+gas           -               E-101:in        gas         40.00   8.0000          5     178.49  Nitrogen 1.0000
+hot           E-101:out       EX-101:in       gas        200.00   8.0000          5     178.49  Nitrogen 1.0000
+exhaust       EX-101:out      -               gas         31.06   1.0000          5     178.49  Nitrogen 1.0000
+```
+
+| `expander.data` key | Value |
+|---|---|
+| `isentropic_outlet_temperature` | 261.79 K (-11.36 C) |
+| `outlet_temperature` | 304.21 K (31.06 C) |
+| `pressure_ratio` | 8.0 |
+| `heat_capacity_ratio` | 1.3930 (k = Cp/Cv at the inlet) |
+| `isentropic_head_j_kg` | 220523 J/kg |
+| `isentropic_power_output_w` | 1102.6 kW |
+| `shaft_power_output_w` | 882.1 kW |
+| `dew_point_temperature` | 77.24 K (-195.91 C) |
+| `below_dew_point` | `False` |
+
+The preheater takes 835.6 kW (`preheater.data["duty_w"]`). Without it the
+same expander gives 583.0 kW and an exhaust at -72.18 C.
+
+### Example: a wet outlet and a separator
+
+100 mol/s of a natural gas (85 % methane, 10 % ethane, 5 % propane, mole)
+at -23.15 C and 20 bar is expanded to 5 bar at 80 % efficiency. The outlet
+is below its dew point, so the expander warns; an adiabatic flash drum
+after it separates the liquid.
+
+```python
+import warnings
+
+from processpi.components import Ethane, Methane, Mixture, Propane
+from processpi.equipment import Expander, FlashDrum
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(-23.15, "C"), Pressure(20, "bar")
+z = {Methane: 0.85, Ethane: 0.10, Propane: 0.05}
+gas = MaterialStream("gas", component=Mixture(z, temperature=t, pressure=p, phase="gas"),
+                     temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="gas")
+cold, vapor, liquid = MaterialStream("cold"), MaterialStream("vapor"), MaterialStream("liquid")
+
+expander = Expander("EX-101", outlet_pressure=Pressure(5, "bar"), efficiency=0.8)
+drum = FlashDrum("V-101", adiabatic=True)             # P: the expander's outlet
+
+fs = Flowsheet("Expander and separator")
+fs.connect(gas, expander, "in")
+fs.connect(cold, expander, "out", drum, "in")
+drum.connect_outlet("vapor", vapor)
+drum.connect_outlet("liquid", liquid)
+with warnings.catch_warnings(record=True) as caught:  # keep the warnings to look at
+    warnings.simplefilter("always")
+    fs.run()
+fs.print_stream_table()
+```
+
+```
+Flowsheet: Expander and separator
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+gas           -               EX-101:in       gas        -23.15  20.0000     1.8847        100  Methane 0.8500, Ethane 0.1000, Propane 0.0500
+cold          EX-101:out      V-101:in        gas        -77.81   5.0000     1.8847        100  Methane 0.8500, Ethane 0.1000, Propane 0.0500
+vapor         V-101:vapor     -               gas        -70.06   5.0000     1.8241     98.533  Methane 0.8627, Ethane 0.0985, Propane 0.0388
+liquid        V-101:liquid    -               liquid     -70.06   5.0000   0.060603     1.4666  Ethane 0.1978, Propane 0.8022
+```
+
+The expander's warning:
+
+```
+EX-101: the outlet is taken as gas, but at -77.8146 C it is below its dew point at 5.0 bar (-66.2685 C). Part of it would condense; the power and the outlet temperature are those of a gas that stays dry.
+```
+
+`expander.data["shaft_power_output_w"]` is 197.4 kW. The drum needs no heat
+(`drum.data["duty_w"]` is 0 to within 0.1 W): the heat of the 1.47 % that
+condenses warms the stream from -77.81 C to -70.06 C.
+
+### How close it is
+
+The unit is an ideal gas. Perry's Fig. 4-1, p. 4-7, shows where that is a
+reasonable approximation (the region where the compressibility factor lies
+between 0.98 and 1.02). Against CoolProp's equations of state (real gas,
+the same efficiency of 0.8, power for the same mass flow):
+
+| Case | This unit | CoolProp | Power |
+|---|---|---|---|
+| nitrogen, 300 K, 4 to 1 bar | T2 221.54 K, 81.55 kJ/kg | 221.24 K, 81.38 kJ/kg | 0.20 % high |
+| methane, 300 K, 4 to 1 bar | T2 232.13 K, 146.80 kJ/kg | 231.55 K, 145.79 kJ/kg | 0.70 % high |
+| methane, 300 K, 40 to 10 bar | T2 232.13 K, 146.80 kJ/kg | 226.07 K, 136.43 kJ/kg | 7.6 % high |
+| methane, -50 C, 60 to 20 bar | T2 180.58 K, 88.99 kJ/kg | 167.95 K, 59.70 kJ/kg | 49 % high |
+| the natural gas above, 20 to 5 bar | 197.4 kW, 1.47 % liquid at -70.06 C | 183.6 kW, 2.46 % liquid at -73.47 C | 7.5 % high |
+
+Against CoolProp's ideal-gas heat capacities alone the unit's isentropic
+work is within 0.01 % in all the pure-gas rows, so the differences are the
+real-gas ones. The fourth row is the worked example of the GPSA Engineering
+Data Book, 12th ed. (SI), Fig. 13-71, p. 13-50, which reads the enthalpies
+from a chart: 64 kJ/kg and 842 kW for its 13.16 kg/s, where this unit gives
+1171 kW. The inlet there has a compressibility factor of 0.68. So the unit
+is for low and moderate pressures; it overstates the power of a
+high-pressure turboexpander.
+
+It is not a steam turbine model either. Steam usually leaves a turbine wet:
+from 250 C and 10 bar to 1 bar the unit's power is within 0.5 % of the steam
+tables, but it reports a dry outlet at 72.00 C (with the warning) where the
+real one is wet steam at 99.61 C.
+
 ## Recycle loops
 
 `Flowsheet.run()` groups the units into loops and tears one stream in each
