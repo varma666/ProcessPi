@@ -10,7 +10,11 @@ Reference values:
   Selection and Design, 2nd ed., pp. 423-424 (Example 13.11).
 """
 
+import contextlib
+import io
 import math
+import pathlib
+import re
 
 import numpy as np
 import pytest
@@ -866,3 +870,59 @@ def test_run_rejects_what_cannot_be_separated():
     # A solute balance that fills the liquid past pure solute is not a dilute system.
     with pytest.raises(ValueError, match="not dilute"):
         AbsorptionEngine().fit(m=0.001, gas=1000.0, liquid=1.2, y_in=0.9, recovery=0.99).run()
+
+
+# ----------------------------------------------------------------------
+# The user-guide page
+# ----------------------------------------------------------------------
+PAGE = pathlib.Path(__file__).resolve().parents[1] / "docs/user-guide/equipment/absorption_column.md"
+
+
+@pytest.fixture(scope="module")
+def page():
+    """Every python block of the page, run in order in one namespace, with what it printed."""
+    text = PAGE.read_text(encoding="utf-8")
+    namespace, out = {}, io.StringIO()
+    with contextlib.redirect_stdout(out):
+        for code in re.findall(r"```python\n(.*?)```", text, re.S):
+            exec(compile(code, str(PAGE), "exec"), namespace)
+    namespace["_printed"] = out.getvalue()
+    namespace["_shown"] = re.findall(r"```text\n(.*?)```", text, re.S)
+    return namespace
+
+
+def test_docs_page_prints_the_summary_it_shows(page):
+    assert page["_printed"] == page["_shown"][0]
+    # The warning block shown for the stripper is the end of that run's summary.
+    assert page["stripper"].summary().endswith(page["_shown"][1].rstrip("\n"))
+
+
+def test_docs_page_numbers(page):
+    # The numbers the page quotes beside its code.
+    assert page["rated"]["y_out"] == pytest.approx(4.78e-05, rel=2e-3)
+    assert page["rated"]["recovery"] == pytest.approx(0.9976, abs=5e-5)
+    assert page["packed"]["transfer_units"] == pytest.approx(11.43, abs=0.005)
+    assert page["packed"]["y_out"] == pytest.approx(8.24e-05, rel=2e-3)
+    assert page["result"]["stages"] == pytest.approx(16.81, abs=0.005)       # the stripper: `result` is reused
+    assert page["result"]["actual_trays"] == 57
+    assert page["iso"]["transfer_units"] == pytest.approx(12.67, abs=0.005)
+    assert kremser.transfer_units_curved_equilibrium(a_top=1 / 0.599, a_bottom=1 / 0.799,
+                                                     fraction=1 - 1 / 400) == pytest.approx(14.39, abs=0.005)
+    assert 1 - 12.67 / 14.39 == pytest.approx(0.12, abs=0.005)               # "12 % fewer"
+    assert kremser.kremser_stages(1.4, 0.999) == pytest.approx(16.81, abs=0.005)
+    assert kremser.kremser_fraction(1.4, 16.8) == pytest.approx(0.99900, abs=5e-6)
+    assert kremser.kremser_factor(0.75, 4) == pytest.approx(0.888, abs=0.0005)
+    assert kremser.limiting_fraction(3.1 / 8.2) == pytest.approx(0.378, abs=0.0005)
+    assert kremser.transfer_units(1.4, 0.999) == pytest.approx(19.80, abs=0.005)
+    assert kremser.minimum_liquid_to_gas(2.09, 0.9975) == pytest.approx(2.085, abs=0.0005)
+
+
+def test_docs_page_table_of_the_two_bases():
+    # y_in, stages in mole fractions, stages in mole ratios, difference in percent, as the page lists them.
+    for y_in, shown_fraction, shown_ratio, shown_percent in ((0.0001, 8.70, 8.70, 0.02), (0.01, 8.70, 8.53, 1.9),
+                                                             (0.05, 8.70, 7.92, 8.9), (0.20, 8.70, 6.13, 29.0)):
+        fraction_basis, ratio_basis = _both_bases(y_in, recovery=0.99)
+        assert fraction_basis["stages"] == pytest.approx(shown_fraction, abs=0.005)
+        assert ratio_basis["stages"] == pytest.approx(shown_ratio, abs=0.005)
+        difference = 100 * (1 - ratio_basis["stages"] / fraction_basis["stages"])
+        assert difference == pytest.approx(shown_percent, abs=0.5 if shown_percent > 10 else 0.05 if shown_percent > 1 else 0.005)
