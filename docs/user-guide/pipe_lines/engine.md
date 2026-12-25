@@ -11,7 +11,7 @@ It performs **component-wise and network-wide calculations**, including **pressu
 Configures the `PipelineEngine` instance by processing input parameters, converting units, normalizing keys, and setting default values.
 
 **Parameters**  
-- `**kwargs`: Keyword arguments representing pipeline properties (`flowrate`, `nominal_diameter`, `internal_diameter`, `schedule`, `velocity`, `length`) and solver configuration (`method`, `solver`).
+- `**kwargs`: Keyword arguments representing pipeline properties (`flowrate`, `nominal_diameter`, `internal_diameter`, `schedule`, `velocity`, `length`) and solver configuration (`method`, `solver`, `fitting_method`).
 
 **Functionality**
 - **Data Initialization:** Stores inputs in `data` dictionary.  
@@ -35,7 +35,8 @@ Configures the `PipelineEngine` instance by processing input parameters, convert
   - `diameter` (and `dia`, `D`) is the internal diameter, as before, with a `DeprecationWarning`. Until this change `nominal_diameter` was an alias of it, so a nominal 4 in was used as a 101.6 mm bore.
   - With none of these, a `pipe` passed to `fit()` that has a nominal or internal diameter is calculated on its own size. It used to be ignored and the pipe sized. A diameter given to `fit()` is used over the pipe's, as before, with a `UserWarning` when the two differ.
 - **Bare numbers:** a diameter given as a plain number is read in millimetres (metres with `assume_mm_for_numbers=False`), a length in metres, as before, each with a `UserWarning` naming the unit. Pass `Diameter` and `Length` objects to avoid both.
-- **Default Values:** Applies defaults for `assume_mm_for_numbers`, `flow_split`, `tolerance_m3s`, `pump_efficiency`, `method`, `hw_coefficient`, and `solver`.  
+- **Fitting losses:** `fitting_method` picks how the loss of each fitting is calculated: `"max"` (default, the higher of the K-factor and equivalent-length losses), `"crane"` (Crane TP-410M, `K = n fT`), `"3k"` (Darby 3-K) or `"2k"` (Hooper 2-K). Case-insensitive; any other value raises `ValueError` listing the valid ones. See [Fitting loss methods](fittings.md#fitting-loss-methods).
+- **Default Values:** Applies defaults for `assume_mm_for_numbers`, `flow_split`, `tolerance_m3s`, `pump_efficiency`, `method`, `hw_coefficient`, `solver`, and `fitting_method`.  
 - **Network Validation:** Validates that `network` is a `PipelineNetwork` instance.  
 - **Attribute Binding:** Binds normalized parameters (`flowrate`, `mass_flowrate`, `velocity`, `nominal_diameter`, `internal_diameter`, and `diameter`, the same bore) as instance attributes.
 
@@ -44,7 +45,7 @@ Configures the `PipelineEngine` instance by processing input parameters, convert
 
 **Raises**  
 - `TypeError`: If `network` is not a `PipelineNetwork`.
-- `ValueError`: If the diameter inputs contradict each other, or `schedule` is not tabulated for the nominal size.
+- `ValueError`: If the diameter inputs contradict each other, `schedule` is not tabulated for the nominal size, or `fitting_method` is not a valid value.
 
 ```python
 model.fit(fluid=Water(), flowrate=VolumetricFlowRate(50, "m3/h"), length=Length(100, "m"),
@@ -173,7 +174,11 @@ Determines the internal diameter of a pipe using a priority order:
   2. **Equivalent Length:** `f * (Le/D) * rho v^2 / 2` with the pipe's Darcy `f` (`EQUIVALENT_LENGTHS`)  
   A fitting found in only one table uses that one; one found in neither adds nothing and warns.
   A `K`, `K_factor`, `Le` (per unit) or `total_K`, `total_Le` (whole quantity) set on the fitting replaces the tables.  
-- **Details:** `_fitting_loss` returns both losses and `fitting_method` (`"K"` or `"Le/D"`);
+- **Other methods:** with `fit(fitting_method="crane" | "3k" | "2k")` the loss is `K * rho v^2 / 2` with `K` from that method;
+  a fitting the method has no data for keeps the rule above, with a `UserWarning`
+  (see [Fitting loss methods](fittings.md#fitting-loss-methods)).  
+- **Details:** `_fitting_loss` returns both losses and `fitting_method` (`"K"`, `"Le/D"`, `"Crane"`, `"3-K"` or `"2-K"`:
+  the method that gave the loss counted), with `requested_method`, `fallback`, `table_row` and `nominal_size_in`;
   `_pipe_calculation` lists them under `fitting_losses`, and the component reports carry that list.  
 
 - **Parameters:** `fitting (Fitting)`, `v (Velocity)`, `f (Optional[float])`, `d (Diameter)`  
