@@ -91,6 +91,7 @@ nav:
           - Heat Exchangers: user-guide/equipment/heat_exchangers/overview.md
           - Pressure Vessels: user-guide/equipment/pressure_vessel.md
           - Distillation Columns: user-guide/equipment/distillation_column.md
+          - Packed Column Hydraulics: user-guide/equipment/packed_column.md
           - Flowsheet Units and Recycle: user-guide/equipment/flowsheet_units.md
           - Flowsheet Engine: user-guide/equipment/flowsheet_engine.md
           - Coming Soon: user-guide/equipment/comming_soon.md
