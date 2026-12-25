@@ -31,7 +31,16 @@ def test_result_returns_reference_style_table():
     ):
         table = result.result()
 
-    assert "Ref. No." in table
+    # 3007fc1 removed the reference number column from the table; the row
+    # numbers stay in result_rows(). Before:
+    #   assert "Ref. No." in table
+    assert "Ref. No." not in table
+    header = next(line for line in table.splitlines() if "Description" in line)
+    assert [cell.strip() for cell in header.strip("|").split("|")] == [
+        "Description", "Unit", "Shell Side", "Tube Side"]
+    # Each data row starts with its description, not with its row number.
+    assert any(line.startswith("| Fluid allocation") for line in table.splitlines())
+    assert any(line.startswith("| Temperature (In/Out)") for line in table.splitlines())
     assert "Description" in table
     assert "Shell Side" in table
     assert "Tube Side" in table
@@ -48,7 +57,15 @@ def test_result_supports_github_table_format():
     ):
         table = result.result(tablefmt="github")
 
-    assert "| Ref. No. |" in table
+    # 3007fc1: no reference number column, so the first column is the
+    # description. Before:
+    #   assert "| Ref. No. |" in table
+    lines = table.splitlines()
+    assert "Ref. No." not in table
+    assert [cell.strip() for cell in lines[0].strip("|").split("|")] == [
+        "Description", "Unit", "Shell Side", "Tube Side"]
+    assert lines[1].startswith("|---")
+    assert lines[2].startswith("| Fluid allocation")
     assert "|---" in table
 
 

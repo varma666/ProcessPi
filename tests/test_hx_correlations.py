@@ -69,6 +69,34 @@ def _hx(streams, method="kern", **specs):
     return ShellAndTubeHX(method=method, **streams, **dict(_SPECS, **specs))
 
 
+def _mu(component, t_k):
+    """Liquid viscosity of `component` at `t_k`, from the component itself."""
+    return component(temperature=Temperature(t_k, "K"), phase="liquid").viscosity().to("Pa·s").value
+
+
+def _wall_temperature(data):
+    """The wall temperature design() takes for the Sieder-Tate mu_w (4c54b3b):
+    between the two mean temperatures, weighted by the film coefficients,
+    T_w = (h_t T_tube + h_s T_shell) / (h_t + h_s)."""
+    tube_side = data["assignment"]["tube_side"]
+    shell_side = "cold" if tube_side == "hot" else "hot"
+    h_t, h_s = _value(data["h_tube"]), _value(data["h_shell"])
+    t_tube = data["property_basis"][tube_side]["temperature_K"]
+    t_shell = data["property_basis"][shell_side]["temperature_K"]
+    return (h_t * t_tube + h_s * t_shell) / (h_t + h_s)
+
+
+def _isothermal(mu):
+    """Wall viscosity equal to the bulk viscosity on both sides, phi = 1.
+
+    The correlation tests below feed `_calculate_pressure_drop` a fluid typed
+    in by hand, so they say what its wall viscosity is. Since 4c54b3b a wall
+    viscosity that is not given is taken from the stream's own component
+    (the benzene and the water of `_benzene_cooler`), which is not the fluid
+    of the hand calculation. Before, no wall viscosity meant phi = 1."""
+    return dict(hot_wall_viscosity=mu, cold_wall_viscosity=mu)
+
+
 # ----------------------------------------------------------------------------
 # Tube passes
 # ----------------------------------------------------------------------------
@@ -78,7 +106,21 @@ def test_design_pressure_drop_uses_the_settled_tube_passes():
     with the 25 C properties used before), and the reported velocity is the
     8-pass velocity. The final tube-side pressure drop was still computed for
     2 passes (a quarter of the friction length and of the return losses). It
-    must be the pressure drop of the passes reported."""
+    must be the pressure drop of the passes reported.
+
+    Since 4c54b3b the friction term also carries the Sieder-Tate correction
+    with the benzene's viscosity at the wall temperature (before: phi = 1, no
+    wall viscosity being given). Benzene at its 60 C mean in the tubes
+    (h_t = 1683.2 W/m2K), water at its 19.6 C mean in the shell
+    (h_s = 5205.2 W/m2K):
+
+      T_w   = (1683.2 x 333.15 + 5205.2 x 292.76) / 6888.4 = 302.63 K
+      mu_w  = benzene at 302.63 K                          = 5.669e-4 Pa.s
+      phi_t = (3.9644e-4 / 5.669e-4)^0.14                  = 0.9512
+
+    The cooled benzene is more viscous at the wall, so the friction is higher:
+    24 205 / 0.9512 + 23 805 = 49 253 Pa, against 48 010 Pa with phi = 1.
+    """
     streams = _benzene_cooler()
     data = _run(streams, force_hot_in_tubes=True)
     assert data["tube_passes"] == 8
@@ -92,7 +134,19 @@ def test_design_pressure_drop_uses_the_settled_tube_passes():
     re = benzene["density"] * v * di / benzene["viscosity"]
     head = benzene["density"] * v ** 2 / 2.0
     f_fanning = 0.079 * re ** -0.25
-    expected = 4.0 * f_fanning * length * passes / di * head + 4.0 * passes * head
+
+    t_wall = _wall_temperature(data)
+    assert t_wall == pytest.approx(302.63, abs=0.01)
+    phi_t = (benzene["viscosity"] / _mu(Benzene, t_wall)) ** 0.14
+    assert phi_t == pytest.approx(0.9512, abs=1e-4)
+
+    # Before 4c54b3b (phi = 1):
+    #   expected = 4.0 * f_fanning * length * passes / di * head + 4.0 * passes * head
+    friction = 4.0 * f_fanning * length * passes / di * head
+    returns = 4.0 * passes * head
+    assert friction + returns == pytest.approx(48_010, rel=1e-4)
+    expected = friction / phi_t + returns
+    assert expected == pytest.approx(49_253, rel=1e-4)
     assert _value(data["tube_dp"]) == pytest.approx(expected, rel=1e-9)
 
 
@@ -176,21 +230,33 @@ def test_kern_shell_pressure_drop_by_hand():
     `ht`, reading f off its digitisation of Kern's chart instead of the fit,
     gives 18 980.6 Pa with mu_w = 6.57e-4, which is 19 521 Pa without the
     (mu/mu_w)^0.14 = 1.02849 correction: 1.5% from the fit.
+
+    With that mu_w the fit gives 19 229 / 1.02849 = 18 696 Pa.
     """
     streams = _benzene_cooler()
-    hx = _hx(streams, tube_layout="square")
     water = {"density": 995.0, "viscosity": 8.03e-4}
     baffle = 0.1524
     geometry = {"tube_od": 0.019, "tube_pitch": 0.0254, "baffle_spacing": baffle, "tube_count": 300}
     area = 0.584 * (0.0254 - 0.019) * baffle / 0.0254
     v_shell = 11.0 / 995.0 / area
-    _, shell_dp = hx._calculate_pressure_drop(
-        geometry=geometry, tube=water, shell=water, shell_velocity=v_shell,
-        tube_velocity=1.0, shell_diameter=0.584, tube_length=23 * baffle,
-        tube_id=0.016, tube_passes=2,
-    )
+
+    def shell_dp_at(mu_wall):
+        # Before 4c54b3b: _hx(streams, tube_layout="square"), no wall viscosity.
+        hx = _hx(streams, tube_layout="square", **_isothermal(mu_wall))
+        return hx._calculate_pressure_drop(
+            geometry=geometry, tube=water, shell=water, shell_velocity=v_shell,
+            tube_velocity=1.0, shell_diameter=0.584, tube_length=23 * baffle,
+            tube_id=0.016, tube_passes=2,
+        )[1]
+
+    shell_dp = shell_dp_at(8.03e-4)
     assert shell_dp == pytest.approx(19_229, rel=1e-4)
     assert shell_dp == pytest.approx(18_980.58768759033 * 1.0284922525997, rel=0.02)
+    # The example's own wall viscosity, as `ht` has it.
+    corrected = shell_dp_at(6.57e-4)
+    assert corrected == pytest.approx(19_229 / 1.02849, rel=1e-4)
+    assert corrected == pytest.approx(18_696, rel=1e-4)
+    assert corrected == pytest.approx(18_980.58768759033, rel=0.02)
 
 
 def test_kern_shell_pressure_drop_follows_the_equivalent_diameter_of_the_layout():
@@ -201,8 +267,10 @@ def test_kern_shell_pressure_drop_follows_the_equivalent_diameter_of_the_layout(
     geometry = {"tube_od": 0.019, "tube_pitch": 0.0254, "baffle_spacing": 0.1524, "tube_count": 300}
     kwargs = dict(geometry=geometry, tube=water, shell=water, shell_velocity=0.5,
                   tube_velocity=1.0, shell_diameter=0.584, tube_length=3.5, tube_id=0.016)
-    square = _hx(streams, tube_layout="square")._calculate_pressure_drop(**kwargs)[1]
-    triangular = _hx(streams, tube_layout="triangular")._calculate_pressure_drop(**kwargs)[1]
+    # Before 4c54b3b: no wall viscosity given (see `_isothermal`).
+    isothermal = _isothermal(8.03e-4)
+    square = _hx(streams, tube_layout="square", **isothermal)._calculate_pressure_drop(**kwargs)[1]
+    triangular = _hx(streams, tube_layout="triangular", **isothermal)._calculate_pressure_drop(**kwargs)[1]
 
     def by_hand(de):
         g = 995.0 * 0.5
@@ -234,16 +302,25 @@ def test_bell_shell_pressure_drop_is_the_kern_one_without_an_uplift():
     implemented, so the shell pressure drop of the Bell geometry is Kern's."""
     streams = _benzene_cooler()
     data = _run(streams, method="bell_delaware", force_hot_in_tubes=True)
-    hx = _hx(streams)
     water = _basis(data, "cold")
     od = _value(data["tube_od"])
-    expected = hx._kern_shell_pressure_drop(
+    # Kern's shell pressure drop for the water at phi = 1. Before 4c54b3b this
+    # was the whole expectation, from `_hx(streams)` with no wall viscosity.
+    hx = _hx(streams, **_isothermal(water["viscosity"]))
+    isothermal = hx._kern_shell_pressure_drop(
         shell=water, v_shell=_value(data["shell_velocity"]),
         shell_diameter=_value(data["shell_diameter"]),
         baffle_spacing=_value(data["baffle_spacing"]), tube_pitch=1.25 * od,
         tube_od=od, tube_length=_value(data["tube_length"]),
     )
-    assert _value(data["shell_dp"]) == pytest.approx(expected, rel=1e-9)
+    # Since 4c54b3b Kern's dP is divided by phi_s = (mu/mu_w)^0.14 with the
+    # water's viscosity at the wall temperature. The water is heated, so it is
+    # thinner at the wall: phi_s > 1 and the pressure drop is lower. Still
+    # Kern's, still no 1.15.
+    phi_s = (water["viscosity"] / _mu(Water, _wall_temperature(data))) ** 0.14
+    assert 1.0 < phi_s < 1.1
+    assert data["viscosity_correction"]["shell"]["phi"] == pytest.approx(phi_s, rel=1e-9)
+    assert _value(data["shell_dp"]) == pytest.approx(isothermal / phi_s, rel=1e-9)
 
 
 # ----------------------------------------------------------------------------
@@ -272,8 +349,10 @@ def test_tube_roughness_uses_colebrook_white():
 
     The smooth-tube Blasius factor gives 25 371 Pa for the same tube.
     """
-    rough = _tube_dp(_hx(_benzene_cooler(), tube_roughness=4.6e-5))
-    smooth = _tube_dp(_hx(_benzene_cooler()))
+    # Before 4c54b3b: no wall viscosity given (see `_isothermal`).
+    isothermal = _isothermal(8.0e-4)
+    rough = _tube_dp(_hx(_benzene_cooler(), tube_roughness=4.6e-5, **isothermal))
+    smooth = _tube_dp(_hx(_benzene_cooler(), **isothermal))
     assert rough == pytest.approx(29_279.3, rel=1e-4)
     assert smooth == pytest.approx(25_370.6, rel=1e-4)
 
@@ -300,7 +379,10 @@ def test_laminar_tube_friction_is_hagen_poiseuille():
     re = rho * v * 0.016 / mu
     assert re < 2100
     expected = 32.0 * mu * v * 4.88 * 2 / 0.016 ** 2 + 4 * 2 * rho * v ** 2 / 2.0
-    for hx in (_hx(_benzene_cooler()), _hx(_benzene_cooler(), tube_roughness=4.6e-5)):
+    # Before 4c54b3b: no wall viscosity given (see `_isothermal`).
+    isothermal = _isothermal(mu)
+    for hx in (_hx(_benzene_cooler(), **isothermal),
+               _hx(_benzene_cooler(), tube_roughness=4.6e-5, **isothermal)):
         assert _tube_dp(hx, v=v, rho=rho, mu=mu) == pytest.approx(expected, rel=1e-9)
 
 
@@ -327,17 +409,76 @@ def _rating(**specs):
     return _run(streams, mode="rate", **dict(_RATE_GEOMETRY, **specs))
 
 
-def test_without_a_wall_viscosity_phi_is_one_and_says_so():
+def test_without_a_wall_viscosity_phi_is_one_and_says_so(monkeypatch):
+    """Since 4c54b3b a wall viscosity that is not given is taken from the
+    component at the wall temperature (the next test), so phi = 1 is left for
+    a component that cannot give one. Before, `_rating()` alone came here."""
+    monkeypatch.setattr(ShellAndTubeHX, "_component_viscosity_at_temperature",
+                        lambda self, component, stream, temperature_k: None)
     data = _rating()
     correction = data["viscosity_correction"]
     assert correction["tube"]["phi"] == 1.0
     assert correction["shell"]["phi"] == 1.0
     assert correction["tube"]["mu_wall"] is None
+    assert correction["shell"]["mu_wall"] is None
     assert "assumed" in correction["shell"]["basis"]
+    assert "assumed" in correction["tube"]["basis"]
     assumptions = [w for w in data["warnings"] if w.startswith("[ASSUMPTION_WARNING]")]
     # Water (cold) is in the tubes and benzene (hot) in the shell here.
-    assert any("tube side: no cold_wall_viscosity" in w for w in assumptions)
-    assert any("shell side: no hot_wall_viscosity" in w for w in assumptions)
+    # 4c54b3b reworded the warning. Before:
+    #   "tube side: no cold_wall_viscosity" / "shell side: no hot_wall_viscosity"
+    assert any("taken as 1 on the tube side: component wall-temperature viscosity "
+               "unavailable for cold stream" in w for w in assumptions)
+    assert any("taken as 1 on the shell side: component wall-temperature viscosity "
+               "unavailable for hot stream" in w for w in assumptions)
+    assert len(assumptions) == 2
+
+
+def test_without_a_wall_viscosity_it_is_the_components_at_the_wall_temperature():
+    """Rating, no wall viscosity given (4c54b3b). rate() takes the wall midway
+    between the two mean temperatures: water 20 C in the tubes, benzene 60 C
+    in the shell, so T_w = 40 C = 313.15 K.
+
+      water   mu = 1.02141e-3, mu_w(40 C) = 6.7111e-4: phi_t = 1.52196^0.14 = 1.0606
+      benzene mu = 3.96442e-4, mu_w(40 C) = 4.9870e-4: phi_s = 0.79496^0.14 = 0.9684
+
+    The heated water is thinner at the wall, the cooled benzene thicker.
+    """
+    data = _rating()
+    water = _basis(data, "cold")
+    benzene = _basis(data, "hot")
+    assert data["property_basis"]["cold"]["temperature_K"] == pytest.approx(293.15)
+    assert data["property_basis"]["hot"]["temperature_K"] == pytest.approx(333.15)
+    mu_w_water, mu_w_benzene = _mu(Water, 313.15), _mu(Benzene, 313.15)
+    assert mu_w_water == pytest.approx(6.7111e-4, rel=1e-4)
+    assert mu_w_benzene == pytest.approx(4.9870e-4, rel=1e-4)
+    phi_t = (water["viscosity"] / mu_w_water) ** 0.14
+    phi_s = (benzene["viscosity"] / mu_w_benzene) ** 0.14
+    assert phi_t == pytest.approx(1.0606, abs=1e-4)
+    assert phi_s == pytest.approx(0.9684, abs=1e-4)
+
+    correction = data["viscosity_correction"]
+    assert correction["tube"]["mu_wall"] == pytest.approx(mu_w_water, rel=1e-9)
+    assert correction["shell"]["mu_wall"] == pytest.approx(mu_w_benzene, rel=1e-9)
+    assert correction["tube"]["phi"] == pytest.approx(phi_t, rel=1e-9)
+    assert correction["shell"]["phi"] == pytest.approx(phi_s, rel=1e-9)
+    # The basis says it was estimated, and at which temperature; it is not the
+    # name of a spec nobody gave.
+    for side in ("tube", "shell"):
+        assert correction[side]["basis"] == (
+            "component viscosity at the estimated wall temperature (313.15 K)")
+    assert not any(w.startswith("[ASSUMPTION_WARNING]") for w in data["warnings"])
+
+    # It is applied where a given wall viscosity is: against the same rating
+    # with mu_w = mu on both sides (phi = 1).
+    plain = _rating(cold_wall_viscosity=water["viscosity"], hot_wall_viscosity=benzene["viscosity"])
+    assert _value(data["h_shell"]) == pytest.approx(_value(plain["h_shell"]) * phi_s, rel=1e-9)
+    assert _value(data["h_tube"]) == pytest.approx(_value(plain["h_tube"]), rel=1e-12)
+    assert _value(data["shell_dp"]) == pytest.approx(_value(plain["shell_dp"]) / phi_s, rel=1e-9)
+    v = _value(plain["tube_velocity"])
+    returns = 4.0 * 2 * water["density"] * v ** 2 / 2.0
+    friction = _value(plain["tube_dp"]) - returns
+    assert _value(data["tube_dp"]) == pytest.approx(friction / phi_t + returns, rel=1e-9)
 
 
 def test_wall_viscosity_corrects_the_kern_shell_film_and_both_pressure_drops():
@@ -352,12 +493,20 @@ def test_wall_viscosity_corrects_the_kern_shell_film_and_both_pressure_drops():
 
     Kern: h_s carries phi_s, the shell dP is divided by phi_s, and the tube
     friction (not the 4 Np return losses) is divided by phi_t.
+
+    The rating compared against has phi = 1, stated as mu_w = mu on both
+    sides. Before 4c54b3b that was `_rating()`, no wall viscosity given; now
+    that one takes mu_w from the component (the test above).
     """
-    plain = _rating()
+    default = _rating()
+    water = _basis(default, "cold")
+    benzene = _basis(default, "hot")
+    plain = _rating(cold_wall_viscosity=water["viscosity"], hot_wall_viscosity=benzene["viscosity"])
+    assert plain["viscosity_correction"]["tube"]["phi"] == 1.0
+    assert plain["viscosity_correction"]["shell"]["phi"] == 1.0
+    assert _basis(plain, "cold") == water and _basis(plain, "hot") == benzene
     corrected = _rating(cold_wall_viscosity=6.0e-4, hot_wall_viscosity=7.0e-4)
 
-    water = _basis(plain, "cold")
-    benzene = _basis(plain, "hot")
     phi_t = (water["viscosity"] / 6.0e-4) ** 0.14
     phi_s = (benzene["viscosity"] / 7.0e-4) ** 0.14
     assert phi_t == pytest.approx(1.0773, abs=1e-4)
@@ -381,7 +530,16 @@ def test_wall_viscosity_follows_its_stream_to_its_side():
     data = _run(_benzene_cooler(), force_hot_in_tubes=True, hot_wall_viscosity=7.0e-4)
     correction = data["viscosity_correction"]
     assert correction["tube"]["mu_wall"] == pytest.approx(7.0e-4)
-    assert correction["shell"]["mu_wall"] is None
+    assert correction["tube"]["basis"] == "hot_wall_viscosity"
+    # The water in the shell was given none. Before 4c54b3b:
+    #   assert correction["shell"]["mu_wall"] is None
+    # Now it is the water's own viscosity at the wall temperature, not the
+    # benzene's 7.0e-4.
+    assert correction["shell"]["mu_wall"] == pytest.approx(
+        _mu(Water, _wall_temperature(data)), rel=1e-9)
+    assert correction["shell"]["mu_wall"] != pytest.approx(7.0e-4, rel=0.05)
+    assert correction["shell"]["basis"].startswith(
+        "component viscosity at the estimated wall temperature")
 
 
 def test_non_positive_wall_viscosity_is_refused():

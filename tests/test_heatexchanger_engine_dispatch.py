@@ -44,13 +44,24 @@ def _capture_design(monkeypatch, cls):
 def test_explicit_double_pipe_reaches_double_pipe_class(monkeypatch):
     called = _capture_design(monkeypatch, DoublePipeHX)
 
+    hot, cold = _stream("hot", 90, 5.0), _stream("cold", 20, 5.0)
     engine = HeatExchangerEngine(method="kern").fit(
-        hot_in=_stream("hot", 90, 5.0), cold_in=_stream("cold", 20, 5.0),
+        hot_in=hot, cold_in=cold,
         hx_type="double_pipe", mode="design", test_arg=1,
     )
     out = engine.run()
 
-    assert out.data == {"kind": "DoublePipeHX"}
+    # The exchanger's own results come back as it returned them. Since 0c134d6
+    # (PR #137, the datasheet) the engine adds what it was fitted with: the
+    # four streams, the specs and the exchanger type. Before:
+    #   assert out.data == {"kind": "DoublePipeHX"}
+    assert out.data == {
+        "kind": "DoublePipeHX",
+        "hot_in": hot, "cold_in": cold, "hot_out": None, "cold_out": None,
+        "specs": {"mode": "design", "test_arg": 1},
+        "hx_type": "double_pipe",
+    }
+    assert out.data["hot_in"] is hot and out.data["cold_in"] is cold
     assert type(called["hx"]) is DoublePipeHX
     assert called["hx"].specs["test_arg"] == 1
 
@@ -58,13 +69,23 @@ def test_explicit_double_pipe_reaches_double_pipe_class(monkeypatch):
 def test_explicit_shell_and_tube_reaches_shell_and_tube_class(monkeypatch):
     called = _capture_design(monkeypatch, ShellAndTubeHX)
 
+    hot, cold = _stream("hot", 90, 0.5), _stream("cold", 20, 0.5)
     engine = HeatExchangerEngine(method="kern").fit(
-        hot_in=_stream("hot", 90, 0.5), cold_in=_stream("cold", 20, 0.5),
+        hot_in=hot, cold_in=cold,
         hx_type="shell_and_tube", mode="design", rating=True,
     )
     out = engine.run()
 
-    assert out.data == {"kind": "ShellAndTubeHX"}
+    # As above: the exchanger's results plus the inputs the engine keeps
+    # since 0c134d6. Before:
+    #   assert out.data == {"kind": "ShellAndTubeHX"}
+    assert out.data == {
+        "kind": "ShellAndTubeHX",
+        "hot_in": hot, "cold_in": cold, "hot_out": None, "cold_out": None,
+        "specs": {"mode": "design", "rating": True},
+        "hx_type": "shell_and_tube",
+    }
+    assert out.data["hot_in"] is hot and out.data["cold_in"] is cold
     assert type(called["hx"]) is ShellAndTubeHX
     assert called["hx"].method == "kern"
     assert called["hx"].specs["rating"] is True

@@ -230,12 +230,12 @@ def test_layout_picks_its_j_table(layout, key):
 # Phase change on the shell side
 # ----------------------------------------------------------------------------
 
-def _phase_change(hx_type, method, **extra):
+def _phase_change(hx_type, method, cold_kg_s=10, **extra):
     hot_in = MaterialStream("hot_in", component=Water(), temperature=Temperature(120, "C"),
                             pressure=Pressure(2, "bar"), mass_flow=MassFlowRate(3, "kg/s"),
                             phase="vapor")
     cold_in = MaterialStream("cold_in", component=Water(), temperature=Temperature(25, "C"),
-                             pressure=Pressure(2, "bar"), mass_flow=MassFlowRate(10, "kg/s"))
+                             pressure=Pressure(2, "bar"), mass_flow=MassFlowRate(cold_kg_s, "kg/s"))
     engine = HeatExchangerEngine(method=method).fit(
         hot_in=hot_in, cold_in=cold_in, hx_type=hx_type, mode="design",
         orientation="horizontal", **extra)
@@ -243,7 +243,11 @@ def _phase_change(hx_type, method, **extra):
 
 
 @pytest.mark.parametrize("hx_type, extra", [
-    ("condenser", {"latent_heat": 2.2e6}),
+    # 3 kg/s at 2.2 MJ/kg is 6.6 MW. The 10 kg/s of water the other two cases
+    # use would leave a condenser at 25 + 6.6e6 / (10 x 4190) = 183 C, above
+    # the 120 C vapour, which the condenser refuses since 35c8ef2 ("thermally
+    # infeasible"). 20 kg/s leaves at 104 C. Before: {"latent_heat": 2.2e6}.
+    ("condenser", {"latent_heat": 2.2e6, "cold_kg_s": 20}),
     ("evaporator", {"latent_heat": 2.2e6}),
     ("reboiler", {"latent_heat": 2.2e6}),
 ])

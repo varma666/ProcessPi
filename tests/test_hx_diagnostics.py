@@ -56,7 +56,7 @@ def _benzene_cooler(U=_DOCS_U, **extra):
     return engine
 
 
-def _phase_change_engine(hx_type, **extra):
+def _phase_change_engine(hx_type, cold_kg_s=10, **extra):
     hot_in = MaterialStream("hot_in", component=Water(),
                             temperature=Temperature(120, "C"),
                             pressure=Pressure(2, "bar"),
@@ -64,11 +64,29 @@ def _phase_change_engine(hx_type, **extra):
     cold_in = MaterialStream("cold_in", component=Water(),
                              temperature=Temperature(25, "C"),
                              pressure=Pressure(2, "bar"),
-                             mass_flow=MassFlowRate(10, "kg/s"))
+                             mass_flow=MassFlowRate(cold_kg_s, "kg/s"))
     engine = HeatExchangerEngine(method="kern")
     engine.fit(hot_in=hot_in, cold_in=cold_in, hx_type=hx_type, mode="design",
                orientation="horizontal", **extra)
     return engine
+
+
+# The condenser cases condense 3 kg/s at 2.1 MJ/kg, 6.3 MW. With the 10 kg/s
+# of water the other cases use, the water would leave at
+# 25 + 6.3e6 / (10 x 4190) = 175 C, above the 120 C it is condensing against.
+# The condenser used to clip that in silence; since 35c8ef2 it refuses the
+# energy balance ("thermally infeasible"), rightly. 20 kg/s takes the same duty
+# to 25 + 6.3e6 / (20 x 4190) = 100 C, under the steam.
+_CONDENSER_WATER_KG_S = 20
+
+
+def test_condenser_refuses_a_coolant_that_would_leave_hotter_than_the_vapour():
+    """The 10 kg/s these condenser cases used before 35c8ef2."""
+    engine = _phase_change_engine(
+        "condenser", condensation_mode="total", condensing_side="shell",
+        latent_heat=2.1e6)
+    with pytest.raises(ValueError, match="thermally infeasible"):
+        _quiet(engine.run)
 
 
 def test_results_before_run_raises():
@@ -193,7 +211,7 @@ def test_feasibility_flags_reflect_the_design_that_was_produced():
     "hx_type,extra",
     [
         ("condenser", {"condensation_mode": "total", "condensing_side": "shell",
-                       "latent_heat": 2.1e6}),
+                       "latent_heat": 2.1e6, "cold_kg_s": _CONDENSER_WATER_KG_S}),
         ("evaporator", {"boiling_side": "shell", "latent_heat": 2.25e6}),
         ("reboiler", {"boiling_side": "shell", "latent_heat": 2.25e6}),
     ],
@@ -255,19 +273,21 @@ def _benzene_condenser(**extra):
 
 
 def _cycling_cooler():
-    """The benzene cooler at 27 000 kg/h benzene and 80 000 kg/h water, sized
-    from the tabulated U: its tube count goes 300, 248, 224, 216, 212, 224 and
-    then round 212/216/224 for ever. (The benzene condenser cycled between 192
+    """The benzene cooler at 31 000 kg/h benzene and 92 000 kg/h water, sized
+    from the tabulated U: its tube count goes 344, 292, 268, 256, 268 and
+    then round 256/268 for ever. (The benzene condenser cycled between 192
     and 280 tubes while its vapour density was the 25 C liquid one; it no
-    longer cycles.)"""
+    longer cycles. Nor does the cooler at 27 000 and 80 000 kg/h used here
+    before, which went round 212/216/224: since 4c54b3b takes the Sieder-Tate
+    mu_w from the component its U is lower and it settles on 224 tubes.)"""
     hot_in = MaterialStream("hot_in", component=Benzene(),
                             temperature=Temperature(90, "C"),
-                            mass_flow=MassFlowRate(27000, "kg/h"))
+                            mass_flow=MassFlowRate(31000, "kg/h"))
     hot_out = MaterialStream("hot_out", component=Benzene(),
                              temperature=Temperature(30, "C"))
     cold_in = MaterialStream("cold_in", component=Water(),
                              temperature=Temperature(15, "C"),
-                             mass_flow=MassFlowRate(80000, "kg/h"))
+                             mass_flow=MassFlowRate(92000, "kg/h"))
     cold_out = MaterialStream("cold_out", component=Water())
     engine = HeatExchangerEngine(method="kern")
     engine.fit(hot_in=hot_in, hot_out=hot_out, cold_in=cold_in, cold_out=cold_out,
@@ -279,9 +299,14 @@ def test_a_cycle_between_tube_counts_settles_on_the_smallest_adequate_one():
     """The tube count is a step function of U, so this case cycles between
     tube counts for ever; it used to run out of iterations."""
     data = _quiet(_cycling_cooler().run).data
+    # The case does cycle: the last tube count was seen two passes before.
+    counts = [key[0] for key in data["geometry_history"]]
+    assert counts == [344, 292, 268, 256, 268]
     assert data["converged"] is True
     assert data["status"] != "FAILED_CONVERGENCE"
-    assert any("cycles between tube counts" in w for w in data["warnings"])
+    assert any("cycles between tube counts [256, 268]" in w for w in data["warnings"])
+    # The smaller of the two has the area its own U requires.
+    assert data["tube_count"] == 256
     # It settled on one of the cycling counts, and one with the area its own U
     # requires.
     assert data["tube_count"] in {key[0] for key in data["geometry_history"]}
@@ -294,7 +319,11 @@ def test_hydraulic_violation_does_not_block_convergence():
     the U error fell to 0.26%."""
     data = _quiet(_phase_change_engine(
         "condenser", condensation_mode="total", condensing_side="shell",
-        latent_heat=2.1e6).run).data
+        latent_heat=2.1e6, cold_kg_s=_CONDENSER_WATER_KG_S).run).data
+    # It is still outside its shell velocity band on every pass.
+    assert len(data["convergence_history"]) > 1
+    assert data["optimization_actions"].count("hydraulic_violation:['shell_velocity']") == len(
+        data["convergence_history"])
     assert data["converged"] is True
     assert data["convergence_history"][-1] < 1.0
     assert data["status"] != "FAILED_CONVERGENCE"
@@ -314,7 +343,7 @@ def test_shell_is_never_smaller_than_the_bundle():
     then rejected for tube packing."""
     data = _quiet(_phase_change_engine(
         "condenser", condensation_mode="total", condensing_side="shell",
-        latent_heat=2.1e6).run).data
+        latent_heat=2.1e6, cold_kg_s=_CONDENSER_WATER_KG_S).run).data
     from types import SimpleNamespace
 
     from processpi.equipment.heatexchangers.shell_and_tube import ShellAndTubeHX
@@ -324,6 +353,10 @@ def test_shell_is_never_smaller_than_the_bundle():
     bundle = ShellAndTubeHX._calculate_bundle_diameter(
         SimpleNamespace(specs={}), data["tube_count"], tube_od, data["tube_passes"], "triangular"
     )
+    # The case still wants a smaller shell: its shell velocity is under the
+    # band even in the smallest shell that holds the bundle.
+    shell_velocity = float(getattr(data["shell_velocity"], "value", data["shell_velocity"]))
+    assert shell_velocity < data["shell_velocity_band"][0]
     assert shell > bundle
 
 

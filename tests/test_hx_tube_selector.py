@@ -139,7 +139,33 @@ def test_search_standard_sizes_tries_other_tubes():
 
 
 def test_search_standard_tube_sizes_spec_reaches_the_selector():
+    # Until the wall temperature of a pass was made that pass's own, this was
+    # one comparison of the final tube size at u_tolerance_percent=15.0:
+    #   preferred = _run(_benzene_cooler(u_tolerance_percent=15.0))
+    #   searched = _run(_benzene_cooler(u_tolerance_percent=15.0, search_standard_tube_sizes=True))
+    #   assert (_m(searched["tube_od"]), _m(searched["tube_length"])) != (
+    #       _m(preferred["tube_od"]), _m(preferred["tube_length"]))
+    # At 15% the loop stops on the first pass whose U is within 15% of the
+    # assumed one, whatever size that pass has. The searched run stopped on
+    # its second pass at 268 tubes of 16 mm x 2.5 m (12.5% off); with one U
+    # per geometry its second pass is 192 tubes of 19 mm x 3 m (5.8% off),
+    # which is the preferred size again. The spec reaches the selector as
+    # before: the first pass, sized from the same tabulated U in both runs,
+    # is on a 2.5 m tube with the search and on the preferred 3 m without.
     preferred = _run(_benzene_cooler(u_tolerance_percent=15.0))
     searched = _run(_benzene_cooler(u_tolerance_percent=15.0, search_standard_tube_sizes=True))
+    assert {key[1] for key in preferred["geometry_history"]} == {PREFERRED_TUBE_LENGTH}
+    assert searched["geometry_history"][0][1] == pytest.approx(2.5)
+    assert searched["geometry_history"][0][1] != pytest.approx(PREFERRED_TUBE_LENGTH)
+
+    # The comparison of the final tube size, as it was, where the two runs
+    # still end on different sizes: 5% (16 mm x 2.5 m against 19 mm x 3 m,
+    # with and without the wall temperature change).
+    preferred = _run(_benzene_cooler(u_tolerance_percent=5.0))
+    searched = _run(_benzene_cooler(u_tolerance_percent=5.0, search_standard_tube_sizes=True))
     assert (_m(searched["tube_od"]), _m(searched["tube_length"])) != (
         _m(preferred["tube_od"]), _m(preferred["tube_length"]))
+    assert (_m(preferred["tube_od"]), _m(preferred["tube_length"])) == (
+        pytest.approx(PREFERRED_TUBE_OD), pytest.approx(PREFERRED_TUBE_LENGTH))
+    assert (_m(searched["tube_od"]), _m(searched["tube_length"])) == (
+        pytest.approx(0.016), pytest.approx(2.5))

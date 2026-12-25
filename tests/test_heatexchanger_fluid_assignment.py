@@ -89,6 +89,26 @@ def _hx(streams, **specs):
     return ShellAndTubeHX(method="kern", **streams, **dict(_DESIGN_SPECS, **specs))
 
 
+def _mu(component, t_k):
+    """Liquid viscosity of `component` at `t_k`, from the component itself."""
+    return component(temperature=Temperature(t_k, "K"), phase="liquid").viscosity().to("Pa·s").value
+
+
+def _sieder_tate(data, tube_component, shell_component):
+    """(phi_t, phi_s) of a design by hand. Since 4c54b3b the wall viscosity
+    that is not given is the component's at the wall temperature, which
+    design() takes between the two mean temperatures, weighted by the film
+    coefficients: T_w = (h_t T_tube + h_s T_shell) / (h_t + h_s), and
+    phi = (mu / mu_w)^0.14 on each side."""
+    tube_side = data["assignment"]["tube_side"]
+    shell_side = "cold" if tube_side == "hot" else "hot"
+    tube, shell = data["property_basis"][tube_side], data["property_basis"][shell_side]
+    h_t, h_s = _value(data["h_tube"]), _value(data["h_shell"])
+    t_wall = (h_t * tube["temperature_K"] + h_s * shell["temperature_K"]) / (h_t + h_s)
+    return ((tube["viscosity_Pa_s"] / _mu(tube_component, t_wall)) ** 0.14,
+            (shell["viscosity_Pa_s"] / _mu(shell_component, t_wall)) ** 0.14)
+
+
 # ----------------------------------------------------------------------------
 # When the hot stream ends up in the tubes, nothing moves.
 # ----------------------------------------------------------------------------
@@ -135,12 +155,25 @@ _SINCE_MASTER_WATER_HEATS_BENZENE_KERN = {
     # instead of the component's 25 C. Before: Q 1394826.8, LMTD 35.299,
     # 416 tubes, 74.493 m2, U 637.84, h_tube 3947.2, h_shell 1224.1,
     # v_tube 1.0684, v_shell 0.55556, tube_dp 41200, shell_dp 21429, Re_s 11108.
+    # 4c54b3b then takes the Sieder-Tate mu_w from the component at the wall
+    # temperature where none is given (phi was 1): the heated benzene in the
+    # shell gets phi_s = 1.0494 and the cooled water in the tubes
+    # phi_t = 0.9880. Same geometry; Kern's h_s is multiplied by phi_s, its
+    # shell dP divided by it, and the tube friction divided by phi_t (checked
+    # by hand in the test). Before: U 703.6078911295018,
+    # h_shell 1263.747978513249, tube_dp 38925.012062292146,
+    # shell_dp 21497.523265606316.
     "Q": 1397026.153521924, "LMTD": 35.87291104111817,
-    "tube_count": 408, "Area": 73.06087875188423, "U_calculated": 703.6078911295018,
-    "h_tube": 6600.169208319926, "h_shell": 1263.747978513249,
+    "tube_count": 408, "Area": 73.06087875188423, "U_calculated": 722.5436408296539,
+    "h_tube": 6600.169208319926, "h_shell": 1326.1714425691157,
     "tube_velocity": 1.1150147201413836, "shell_velocity": 0.5726266933718321,
-    "tube_dp": 38925.012062292146, "shell_dp": 21497.523265606316,
+    "tube_dp": 39163.624620490744, "shell_dp": 20485.625536711592,
     "re_shell": 13306.71982230708,
+}
+# What 4c54b3b moved, as it was before (phi = 1).
+_BEFORE_WALL_VISCOSITY_WATER_HEATS_BENZENE_KERN = {
+    "h_shell": 1263.747978513249, "tube_dp": 38925.012062292146,
+    "shell_dp": 21497.523265606316,
 }
 _SINCE_MASTER_BENZENE_COOLER_KERN = {
     # As above, 6 settled passes. Master: 174 tubes, 31.158 m2, U 662.09,
@@ -154,12 +187,21 @@ _SINCE_MASTER_BENZENE_COOLER_KERN = {
     # LMTD 34.520, 192 tubes, 34.382 m2, U 619.12, h_tube 1202.1,
     # h_shell 5762.0, v_tube 1.0385, v_shell 0.98594, tube_dp 24719,
     # shell_dp 74830, Re_s 14761.
+    # 4c54b3b: mu_w from the component at the wall temperature, as above.
+    # The heated water in the shell gets phi_s = 1.0310, the cooled benzene in
+    # the tubes phi_t = 0.9512. Before: U 736.727965705766,
+    # h_shell 5048.617507203097, tube_dp 48009.84042339958,
+    # shell_dp 53000.97287696058.
     "Q": 649112.6188603034, "LMTD": 34.35172388087927,
-    "tube_count": 208, "Area": 37.24672250096059, "U_calculated": 736.727965705766,
-    "h_tube": 1683.2043787359137, "h_shell": 5048.617507203097,
+    "tube_count": 208, "Area": 37.24672250096059, "U_calculated": 739.9765290849642,
+    "h_tube": 1683.2043787359137, "h_shell": 5205.212241849697,
     "tube_velocity": 1.3333117830922405, "shell_velocity": 0.8239612591308477,
-    "tube_dp": 48009.84042339958, "shell_dp": 53000.97287696058,
+    "tube_dp": 49252.74973355972, "shell_dp": 51406.48010739582,
     "re_shell": 10942.845213271905,
+}
+_BEFORE_WALL_VISCOSITY_BENZENE_COOLER_KERN = {
+    "h_shell": 5048.617507203097, "tube_dp": 48009.84042339958,
+    "shell_dp": 53000.97287696058,
 }
 
 
@@ -176,6 +218,17 @@ def _assert_matches(data, reference, since_master=None):
         assert _value(data[key]) == pytest.approx(expected, rel=1e-12), key
 
 
+def _assert_moved_by_the_wall_viscosity_only(data, before, phi_t, phi_s, tube_density):
+    """The values 4c54b3b moved are the ones before it, corrected by hand:
+    Kern's h_s times phi_s, Kern's shell dP over phi_s, and the tube friction
+    (the tube dP less its 4 Np rho v^2/2 return losses) over phi_t."""
+    assert _value(data["h_shell"]) == pytest.approx(before["h_shell"] * phi_s, rel=1e-9)
+    assert _value(data["shell_dp"]) == pytest.approx(before["shell_dp"] / phi_s, rel=1e-9)
+    returns = 4.0 * data["tube_passes"] * tube_density * _value(data["tube_velocity"]) ** 2 / 2.0
+    friction = before["tube_dp"] - returns
+    assert _value(data["tube_dp"]) == pytest.approx(friction / phi_t + returns, rel=1e-9)
+
+
 def test_scoring_hot_in_tubes_gives_the_master_numbers():
     data = _run(_water_heats_benzene(), **_HOT_WATER_CORROSIVE)
     assert data["assignment"]["tube_side"] == "hot"
@@ -184,6 +237,13 @@ def test_scoring_hot_in_tubes_gives_the_master_numbers():
     _assert_matches(data, _MASTER_WATER_HEATS_BENZENE_KERN,
                     _SINCE_MASTER_WATER_HEATS_BENZENE_KERN)
     assert not any("ASSIGNMENT_WARNING" in w for w in data["warnings"])
+    # Water in the tubes, benzene in the shell.
+    phi_t, phi_s = _sieder_tate(data, Water, Benzene)
+    assert phi_t == pytest.approx(0.9880, abs=1e-4)
+    assert phi_s == pytest.approx(1.0494, abs=1e-4)
+    _assert_moved_by_the_wall_viscosity_only(
+        data, _BEFORE_WALL_VISCOSITY_WATER_HEATS_BENZENE_KERN, phi_t, phi_s,
+        data["property_basis"]["hot"]["density_kg_m3"])
 
 
 def test_scoring_hot_in_tubes_gives_the_master_numbers_on_the_bell_path():
@@ -199,9 +259,19 @@ def test_scoring_hot_in_tubes_gives_the_master_numbers_on_the_bell_path():
     # The Bell-Delaware coefficient is then Taborek's (ideal tube bank times
     # Jc Jl Jb Jr Js) in place of the Kern one times five unsourced factors:
     # from U 414.42284 and h_shell 560.83825.
-    assert _value(data["U_calculated"]) == pytest.approx(553.1015027684888, rel=1e-12)
-    assert _value(data["h_shell"]) == pytest.approx(848.8695698879369, rel=1e-12)
-    assert _value(data["shell_dp"]) == pytest.approx(21497.523265606316, rel=1e-12)
+    # 4c54b3b then takes mu_w from the component at the wall temperature
+    # (phi_s 1.0521 on the benzene in the shell, phi was 1), which lifts the
+    # Bell U to within 1% of the 575 W/m2K the area is sized at, so the design
+    # now settles on its first pass: from U 553.1015027684888,
+    # h_shell 848.8695698879369 and shell_dp 21497.523265606316.
+    assert _value(data["U_calculated"]) == pytest.approx(579.5056297225701, rel=1e-12)
+    assert _value(data["h_shell"]) == pytest.approx(911.5170607401093, rel=1e-12)
+    assert _value(data["shell_dp"]) == pytest.approx(20631.570299418847, rel=1e-12)
+    assert len(data["convergence_history"]) == 1
+    phi_t, phi_s = _sieder_tate(data, Water, Benzene)
+    assert phi_s == pytest.approx(1.0521, abs=1e-4)
+    assert data["viscosity_correction"]["shell"]["phi"] == pytest.approx(phi_s, rel=1e-9)
+    assert data["viscosity_correction"]["tube"]["phi"] == pytest.approx(phi_t, rel=1e-9)
 
 
 def test_force_hot_in_tubes_overrides_the_scoring_and_gives_the_master_numbers():
@@ -212,6 +282,13 @@ def test_force_hot_in_tubes_overrides_the_scoring_and_gives_the_master_numbers()
     assert data["assignment"]["recommended_tube_side_fluid"] == "Water"
     assert data["assignment_reason"][0] == "Forced by user: hot in tubes"
     _assert_matches(data, _MASTER_BENZENE_COOLER_KERN, _SINCE_MASTER_BENZENE_COOLER_KERN)
+    # Benzene in the tubes, water in the shell.
+    phi_t, phi_s = _sieder_tate(data, Benzene, Water)
+    assert phi_t == pytest.approx(0.9512, abs=1e-4)
+    assert phi_s == pytest.approx(1.0310, abs=1e-4)
+    _assert_moved_by_the_wall_viscosity_only(
+        data, _BEFORE_WALL_VISCOSITY_BENZENE_COOLER_KERN, phi_t, phi_s,
+        data["property_basis"]["hot"]["density_kg_m3"])
 
 
 # ----------------------------------------------------------------------------
@@ -265,6 +342,16 @@ def test_cold_in_tubes_tube_side_uses_the_cold_fluid_properties():
 
     With benzene in the tubes instead (master), Re_t came out 7740 and
     h_tube 483.1 W/m2K, so the two cannot be confused.
+
+    Since 4c54b3b the wall viscosity nobody gave is the component's at the
+    wall temperature, which rate() takes midway between the two mean
+    temperatures, (20 + 60) / 2 = 40 C (before: phi = 1 on both sides):
+
+      water   mu_w(40 C) = 6.7111e-4: phi_t = (1.02141e-3 / 6.7111e-4)^0.14 = 1.0606
+      benzene mu_w(40 C) = 4.9870e-4: phi_s = (3.96442e-4 / 4.9870e-4)^0.14 = 0.9684
+
+      tube dP  = 6317.0 / 1.0606 + 2804.4 = 8760.7 Pa   (9121.5 with phi = 1)
+      h_shell  = 1099.69 x 0.9684         = 1064.9 W/m2K
     """
     streams = _benzene_cooler(cold_out_t=25)
     geometry = dict(tube_od=0.01905, tube_id=0.016, tube_length=4.88, tube_count=200,
@@ -295,7 +382,17 @@ def test_cold_in_tubes_tube_side_uses_the_cold_fluid_properties():
     # 4 f (L Np / di) rho v^2/2 + 4 Np rho v^2/2 with f = 0.079 Re^-0.25.
     velocity_head = water["density"] * v_tube ** 2 / 2.0
     f = 0.079 / re_t ** 0.25
-    tube_dp = 4.0 * f * (4.88 * 2 / 0.016) * velocity_head + 4.0 * 2 * velocity_head
+    # The friction term over phi_t (4c54b3b). Before:
+    #   tube_dp = 4.0 * f * (4.88 * 2 / 0.016) * velocity_head + 4.0 * 2 * velocity_head
+    phi_t = (water["viscosity"] / _mu(Water, 313.15)) ** 0.14
+    phi_s = (benzene["viscosity"] / _mu(Benzene, 313.15)) ** 0.14
+    assert phi_t == pytest.approx(1.0606, abs=1e-4)
+    assert phi_s == pytest.approx(0.9684, abs=1e-4)
+    friction = 4.0 * f * (4.88 * 2 / 0.016) * velocity_head
+    returns = 4.0 * 2 * velocity_head
+    assert friction + returns == pytest.approx(9121.5, rel=1e-4)
+    tube_dp = friction / phi_t + returns
+    assert tube_dp == pytest.approx(8760.7, rel=1e-4)
     assert _value(data["tube_dp"]) == pytest.approx(tube_dp, rel=1e-9)
 
     # Shell side is the benzene: Kern cross-flow area, triangular-pitch De,
@@ -306,7 +403,12 @@ def test_cold_in_tubes_tube_side_uses_the_cold_fluid_properties():
     de = 4.0 * (math.sqrt(3.0) / 4.0 * pitch ** 2 - math.pi * od ** 2 / 8.0) / (math.pi * od / 2.0)
     re_s = benzene["density"] * v_shell * de / benzene["viscosity"]
     pr_s = benzene["cp"] * benzene["viscosity"] / benzene["k"]
-    h_shell = 0.36 * re_s ** 0.55 * pr_s ** (1.0 / 3.0) * benzene["k"] / de
+    # Kern's Nusselt number carries phi_s (4c54b3b). Before:
+    #   h_shell = 0.36 * re_s ** 0.55 * pr_s ** (1.0 / 3.0) * benzene["k"] / de
+    isothermal = 0.36 * re_s ** 0.55 * pr_s ** (1.0 / 3.0) * benzene["k"] / de
+    assert isothermal == pytest.approx(1099.69, rel=1e-4)
+    h_shell = isothermal * phi_s
+    assert h_shell == pytest.approx(1064.9, rel=1e-4)
     assert _value(data["shell_velocity"]) == pytest.approx(v_shell, rel=1e-9)
     assert data["re_shell"] == pytest.approx(re_s, rel=1e-9)
     assert _value(data["h_shell"]) == pytest.approx(h_shell, rel=1e-9)
