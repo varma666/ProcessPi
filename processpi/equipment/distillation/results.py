@@ -6,7 +6,21 @@ from typing import Any, Dict
 
 @dataclass
 class DistillationResults:
-    """Results of DistillationColumn.design(); `data` holds every value, `summary()` formats them."""
+    """
+    Results of DistillationColumn.design(); `data` holds every value, `summary()` formats them.
+
+    Tray hydraulics keys (with component data): `tray_geometry` (hole
+    diameter, hole area fraction, weir height and length, tray thickness,
+    downcomer clearance, froth density, and the downcomer, active and hole
+    areas), `tray_hydraulics` (per section "top" / "bottom": flood_fraction,
+    hole_velocity, hole_f_factor in m/s (kg/m3)^0.5, discharge_coefficient,
+    weir_load in m3/(h m), dry_drop, weir_crest, aeration_factor,
+    aerated_liquid_drop, total_drop, pressure_drop per tray, apron_loss,
+    downcomer_backup, downcomer_backup_aerated, downcomer_backup_limit,
+    downcomer_backup_ok, weep_dry_drop, weep_hole_velocity, weep_ratio,
+    weeping_ok, trays, section_pressure_drop), `column_pressure_drop` and
+    `bottom_pressure`. Heads are Length objects in mm of clear liquid.
+    """
 
     data: Dict[str, Any]
 
@@ -133,6 +147,31 @@ class DistillationResults:
             lines.append(f"Column diameter     : {fmt(d['diameter'], 'm')} (governed by the {d['diameter_governed_by']} section)")
             lines.append(f"Tray spacing        : {fmt(d['tray_spacing'], 'm', 2)}, design at {d['flood_fraction'] * 100:.0f} % of flooding")
             lines.append(f"Tray section height : {fmt(d['tray_section_height'], 'm', 2)} (without top and bottom allowances)")
+
+        if "tray_hydraulics" in d:
+            g = d["tray_geometry"]
+            section("Tray hydraulics (sieve trays)")
+            lines.append(f"Holes               : {fmt(g['hole_diameter'], 'mm', 1)}, {g['hole_area_fraction'] * 100:.1f} % of the "
+                         f"active area ({fmt(g['active_area'], 'm2')}); tray {fmt(g['tray_thickness'], 'mm', 1)} thick")
+            lines.append(f"Weir                : {fmt(g['weir_height'], 'mm', 0)} high, {fmt(g['weir_length'], 'm')} long; "
+                         f"downcomer clearance {fmt(g['downcomer_clearance'], 'mm', 0)}")
+            for name, h in d["tray_hydraulics"].items():
+                lines.append(
+                    f"{name.capitalize():<7} u_hole {fmt(h['hole_velocity'], 'm/s', 2)}, dry {fmt(h['dry_drop'], 'mm', 1)}, "
+                    f"liquid {fmt(h['aerated_liquid_drop'], 'mm', 1)}, total {fmt(h['total_drop'], 'mm', 1)} "
+                    f"= {fmt(h['pressure_drop'], 'kPa')} per tray"
+                )
+            for name, h in d["tray_hydraulics"].items():
+                backup = "" if h["downcomer_backup_ok"] else " (FLOODS)"
+                weep = "" if h["weeping_ok"] else " (WEEPS)"
+                lines.append(
+                    f"{name.capitalize():<7} {h['flood_fraction'] * 100:.0f} % of flood; downcomer backup "
+                    f"{fmt(h['downcomer_backup_aerated'], 'mm', 0)} of {fmt(h['downcomer_backup_limit'], 'mm', 0)}{backup}; "
+                    f"weep point at u_hole {fmt(h['weep_hole_velocity'], 'm/s', 2)}{weep}"
+                )
+            counts = ", ".join(f"{h['trays']} trays at {fmt(h['pressure_drop'], 'kPa')}" for h in d["tray_hydraulics"].values())
+            lines.append(f"Column pressure drop: {fmt(d['column_pressure_drop'], 'kPa', 2)} ({counts})")
+            lines.append(f"Bottom pressure     : {fmt(d['bottom_pressure'], 'bar', 4)} (not fed back to the design)")
 
         if d.get("assumptions"):
             section("Assumptions")
