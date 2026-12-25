@@ -1,5 +1,6 @@
 # processpi/pipelines/pumps.py
 
+import warnings
 from typing import Optional, Dict, Union, Any
 from .base import PipelineBase
 from ..units import *                   
@@ -91,15 +92,34 @@ class Pump(PipelineBase):
         """
         if self.flow_rate is None or self.head is None:
             return None
-            
+
+        # `.value` of a unit object is its SI base value (kg/m3, m3/s, m).
+        # This used to ask for "kg/m³" and "m³/s", which the unit classes do
+        # not know ("kg/m3", "m3/s"), so every call raised ValueError.
         g = 9.81  # m/s²
         power_W = (
-            self.density.to("kg/m³").value
+            self._si(self.density, "density", "kg/m3")
             * g
-            * self.flow_rate.to("m³/s").value
-            * self.head.to("m").value
+            * self._si(self.flow_rate, "flow_rate", "m3/s")
+            * self._si(self.head, "head", "m")
         )
         return Power(power_W, "W")
+
+    def _si(self, quantity: Any, what: str, si_unit: str) -> float:
+        """
+        The SI base value of a pump quantity. A plain number (the docs build
+        a pump with `head=20`) is read in the SI unit, with a UserWarning
+        that names the unit.
+        """
+        if hasattr(quantity, "value"):
+            return float(quantity.value)
+        warnings.warn(
+            f"Pump '{self.name}': {what} was given as a plain number and is "
+            f"read in {si_unit}. Pass a unit object to choose the unit.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return float(quantity)
 
     def brake_power(self) -> Optional[Power]:
         """
@@ -124,18 +144,29 @@ class Pump(PipelineBase):
     def to_dict(self) -> Dict[str, Any]:
         """
         Exports pump properties and calculations as a dictionary for reporting.
+        Each quantity is {"value": ..., "units": ...} in the unit it was given
+        in (the powers in W), or None; a plain number stays a plain number.
+        (The unit classes have no `to_dict`, so this used to raise.)
         """
+        def _q(x: Any) -> Any:
+            if x is None or not hasattr(x, "value"):
+                return x
+            return {
+                "value": getattr(x, "original_value", x.value),
+                "units": getattr(x, "original_unit", x.units),
+            }
+
         return {
             "name": self.name,
             "type": self.pump_type,
-            "head": self.head.to_dict() if self.head else None,
-            "flow_rate": self.flow_rate.to_dict() if self.flow_rate else None,
-            "density": self.density.to_dict(),
+            "head": _q(self.head),
+            "flow_rate": _q(self.flow_rate),
+            "density": _q(self.density),
             "efficiency": self.efficiency,
-            "hydraulic_power": self.hydraulic_power().to_dict() if self.hydraulic_power() else None,
-            "brake_power": self.brake_power().to_dict() if self.brake_power() else None,
-            "inlet_pressure": self.inlet_pressure.to_dict() if self.inlet_pressure else None,
-            "outlet_pressure": self.outlet_pressure.to_dict() if self.outlet_pressure else None,
+            "hydraulic_power": _q(self.hydraulic_power()),
+            "brake_power": _q(self.brake_power()),
+            "inlet_pressure": _q(self.inlet_pressure),
+            "outlet_pressure": _q(self.outlet_pressure),
         }
 
     def __repr__(self) -> str:
