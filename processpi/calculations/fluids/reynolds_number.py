@@ -26,6 +26,8 @@ class ReynoldsNumber(CalculationBase):
         * `velocity`: The fluid's velocity.
         * `diameter`: The internal diameter of the pipe.
         * `viscosity`: The fluid's viscosity (can be dynamic or kinematic).
+          A bare number is a dynamic viscosity in Pa·s, the SI base unit, as
+          for the other inputs and as `Viscosity(x)` reads it.
 
     **Output:**
         * A `Dimensionless` object containing the calculated Reynolds number.
@@ -62,7 +64,11 @@ class ReynoldsNumber(CalculationBase):
         #print(D,v,rho,viscosity)
         # Check the type of viscosity provided (dynamic or kinematic) and apply
         # the corresponding formula to calculate the Reynolds number.
-        if viscosity.viscosity_type == "dynamic":
+        if not hasattr(viscosity, "viscosity_type"):
+            # A bare number (it raised AttributeError): dynamic viscosity, Pa·s.
+            mu = self._get_value(viscosity, "viscosity")
+            Re = (rho * v * D) / mu
+        elif viscosity.viscosity_type == "dynamic":
             mu = self._get_value(viscosity.to("Pa·s"), "viscosity")  # Pa·s
             Re = (rho * v * D) / mu
         else:

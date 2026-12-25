@@ -12,7 +12,10 @@ class EntropyChange(CalculationBase):
         for key in required:
             if key not in self.inputs:
                 raise ValueError(f"Missing required input: {key}")
-        if self.inputs["temp_initial"] <= 0 or self.inputs["temp_final"] <= 0:
+        # A Temperature is not ordered against a number: compare its kelvin value.
+        T1 = self._get_value(self.inputs["temp_initial"], "temp_initial")
+        T2 = self._get_value(self.inputs["temp_final"], "temp_final")
+        if T1 <= 0 or T2 <= 0:
             raise ValueError("Temperatures must be > 0 K for entropy calculation")
 
     def calculate(self):

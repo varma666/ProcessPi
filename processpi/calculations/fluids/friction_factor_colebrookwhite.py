@@ -18,7 +18,9 @@ class ColebrookWhite(CalculationBase):
     **Inputs:**
         * `reynolds_number` (Re): A dimensionless quantity.
         * `diameter` (D): The internal diameter of the pipe.
-        * `roughness` (ε): The absolute roughness of the pipe surface.
+        * `roughness` (ε): The absolute roughness of the pipe surface, as a
+          `Length` in any unit (`Length(0.045, "mm")`, `Length(0.002, "in")`).
+          A bare number is read in millimetres.
 
     **Output:**
         * A `Dimensionless` object containing the calculated friction factor (f).
@@ -36,9 +38,25 @@ class ColebrookWhite(CalculationBase):
             if key not in self.inputs:
                 raise ValueError(f"Missing required input: {key}")
 
-        # In your `friction_factor_colebrookwhite.py` file
+    def _roughness_m(self):
+        """
+        The absolute roughness in metres.
 
-    # In your `friction_factor_colebrookwhite.py` file
+        A `Length` stores metres in `.value`, whatever unit it was given in.
+        It used to be divided by 1000 like a bare number in millimetres, so a
+        roughness passed as a `Length` came out 1000 times too small and the
+        pipe was treated as almost smooth.
+
+        A generic `Variable(value, unit)` with a length unit is read in that
+        unit; `pipelines.standards.get_roughness()` returns one in "mm". A bare
+        number is in millimetres, as before.
+        """
+        roughness = self.inputs["roughness"]
+        value = self._get_value(roughness, "roughness")
+        units = getattr(roughness, "units", None)
+        if units in Length._conversion and units != "mm":
+            return value * Length._conversion[units]
+        return value / 1000
 
     def calculate(self):
         """
@@ -47,12 +65,11 @@ class ColebrookWhite(CalculationBase):
         # Retrieve Reynolds number and diameter using _get_value
         Re = self._get_value(self.inputs["reynolds_number"], "reynolds_number")
         D = self._get_value(self.inputs["diameter"], "diameter")
-        #print(D)
-        eps_mm = self._get_value(self.inputs["roughness"], "roughness") 
-        #print(eps_mm)
-        eps_m = eps_mm / 1000  # Convert to mm
-        #print(eps_m)
+        eps_m = self._roughness_m()
 
+        # 64/Re is negative for a negative Re and divides by zero at Re = 0.
+        if Re <= 0:
+            raise ValueError(f"reynolds_number must be positive, got {Re}")
 
         # Handle the special case of laminar flow.
         if Re < 2000:

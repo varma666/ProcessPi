@@ -53,5 +53,5 @@ print(f"Friction Factor: {friction_factor}")
 # Output
 Velocity: 1.606149 m/s
 Reynolds Number: 620897.6684685505 (dimensionless)
-Friction Factor: 0.012658138929530433 (dimensionless)
+Friction Factor: 0.014441906441152152 (dimensionless)
 ```

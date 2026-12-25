@@ -33,7 +33,7 @@ class RadiationWithViewFactor(CalculationBase):
     def calculate(self):
         sigma = 5.670374419e-8
         A1 = self._get_value(self.inputs["A1"], "area")
-        F12 = self.inputs["F12"]
+        F12 = self._get_value(self.inputs["F12"], "F12")
         T1 = self._get_value(self.inputs["T1"], "temperature")
         T2 = self._get_value(self.inputs["T2"], "temperature")
 

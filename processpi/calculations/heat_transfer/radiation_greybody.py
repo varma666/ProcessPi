@@ -30,6 +30,6 @@ class GreybodyRadiation(CalculationBase):
     def calculate(self):
         sigma = 5.670374419e-8
         T = self._get_value(self.inputs["T"], "temperature")
-        epsilon = self.inputs["epsilon"]
+        epsilon = self._get_value(self.inputs["epsilon"], "epsilon")
         q = epsilon * sigma * T**4
         return HeatFlux(q)

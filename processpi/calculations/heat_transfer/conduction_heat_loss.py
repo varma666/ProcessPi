@@ -13,7 +13,8 @@ class ConductionHeatLoss(CalculationBase):
         for key in required:
             if key not in self.inputs:
                 raise ValueError(f"Missing required input: {key}")
-        if self.inputs["thickness"] <= 0:
+        # A Length is not ordered against a number: compare its value in metres.
+        if self._get_value(self.inputs["thickness"], "thickness") <= 0:
             raise ValueError("Wall thickness must be greater than 0")
 
     def calculate(self):

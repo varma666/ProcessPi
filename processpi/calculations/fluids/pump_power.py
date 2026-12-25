@@ -49,8 +49,10 @@ class PumpPower(CalculationBase):
                 raise ValueError(f"Missing required input: {key}")
         
         # Ensure efficiency is a valid decimal between 0 and 1.
-        efficiency = self.inputs["efficiency"]
-        if not (0 < efficiency.value <= 1):
+        # A bare number is as valid as a Dimensionless here; calculate() reads
+        # it the same way. `efficiency.value` raised AttributeError on a float.
+        efficiency = self._get_value(self.inputs["efficiency"], "efficiency")
+        if not (0 < efficiency <= 1):
             raise ValueError("Efficiency must be between 0 and 1")
 
     def calculate(self):

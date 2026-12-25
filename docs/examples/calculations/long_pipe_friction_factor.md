@@ -77,6 +77,6 @@ print(f"Pressure Drop: {pressure_drop.to('kPa')}")
 # Output
 Velocity: 3.00626 m/s
 Reynolds Number: 6000495.03221577 (dimensionless)
-Friction Factor: 0.00873897182764873 (dimensionless)
-Pressure Drop: 98.52671 kPa
+Friction Factor: 0.010152741525471675 (dimensionless)
+Pressure Drop: 114.466122 kPa
 ```
