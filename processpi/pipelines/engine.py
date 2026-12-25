@@ -2041,7 +2041,11 @@ class PipelineEngine:
             # "pressure_drop" is already major + minor + elevation.
             total_dp_pa = _to_value(calc.get("pressure_drop", 0.0), prefer_unit="Pa")
 
-            rho_val = _to_value(fluid.density(), prefer_unit="kg/m3")
+            # The density the pressure drop was calculated with: a `density`
+            # given to fit(), else the fluid's. `fluid.density()` was read
+            # here, which raised AttributeError when density and viscosity
+            # were given without a fluid.
+            rho_val = _to_value(self._get_density(), prefer_unit="kg/m3")
             total_head_m = total_dp_pa / (rho_val * G) if rho_val else float("inf")
             pump_eff = self.data.get("pump_efficiency", DEFAULT_PUMP_EFFICIENCY)
             shaft_power_kw = (total_dp_pa * q_in.value) / (1000.0 * pump_eff) if pump_eff else 0.0
@@ -2414,9 +2418,8 @@ class PipelineEngine:
 
         # Final computations and return value (no change from previous correct version)
         total_dp_pa = total_dp_pa or 0.0
-        dens_obj = getattr(fluid, "density", 1000.0)
-        if callable(dens_obj):
-            dens_obj = dens_obj()
+        # The density the pressure drop was calculated with, as in run().
+        dens_obj = self._get_density()
         rho_val = float(getattr(dens_obj, "value", dens_obj) or 1000.0)
         total_head_m = total_dp_pa / (rho_val * G) if rho_val else float("inf")
         shaft_power_kw = (total_dp_pa * q_val) / (1000.0 * pump_eff) if q_val and pump_eff else 0.0
@@ -2665,7 +2668,8 @@ class PipelineEngine:
             total_dp_pa = best_result["pressure_drop_Pa"]
     
             # Compute head and power
-            dens_obj = fluid.density() if callable(fluid.density) else fluid.density
+            # The density the pressure drop was calculated with, as in run().
+            dens_obj = self._get_density()
             rho_val = float(dens_obj.to("kg/m3").value if hasattr(dens_obj, "to") else dens_obj)
             total_head_m = total_dp_pa / (rho_val * G)
             shaft_power_kw = (total_dp_pa * q_val) / (1000.0 * pump_eff)
