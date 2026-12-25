@@ -118,6 +118,8 @@ def _write_state(stream: MaterialStream, component: Component, temperature: Temp
     stream.given_specific_heat = None
     stream.density = None
     stream.specific_heat = None
+    # A unit that writes a two-phase pure component sets this after the call.
+    stream.vapor_fraction = None
     try:
         stream.density = component.density()
         stream.specific_heat = component.specific_heat()
