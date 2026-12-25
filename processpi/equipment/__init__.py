@@ -3,6 +3,7 @@
 from .heatexchangers import *
 from .pressure_vessel import PressureVessel, PressureVesselEngine, PressureVessels
 from .distillation import DistillationColumn, DistillationEngine, DistillationResults
+from .distillation import PackedColumnEngine, PackedColumnResults
 from .mixing import Mixer, Splitter
 from .flash import FlashDrum
 
@@ -22,6 +23,8 @@ __all__ = [
     "DistillationColumn",
     "DistillationEngine",
     "DistillationResults",
+    "PackedColumnEngine",
+    "PackedColumnResults",
     "Mixer",
     "Splitter",
     "FlashDrum",
