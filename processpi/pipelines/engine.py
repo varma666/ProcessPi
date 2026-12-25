@@ -20,7 +20,9 @@ from .standards import (
     get_crane_k_factor, get_3k_factor, get_2k_factor,
     CRANE_K_TABLE, DARBY_3K_TABLE, HOOPER_2K_TABLE,
 )
-from .pipes import Pipe, as_diameter, as_length, resolve_diameters, _warn_at_caller
+from .pipes import (
+    Pipe, as_density, as_diameter, as_length, as_viscosity, resolve_diameters, _warn_at_caller
+)
 from .pumps import Pump
 from .vessel import Vessel
 from .fittings import Fitting
@@ -237,6 +239,12 @@ class PipelineEngine:
         """
         Configures engine inputs with unit-aware conversions and normalized keys.
 
+        Fluid properties: a `fluid` component, or `density` and `viscosity`
+        given as a Density and a Viscosity (used over the fluid's when both
+        are given). A bare number is read in the SI unit, a density in kg/m3
+        and a dynamic viscosity in Pa·s, with a UserWarning naming that unit.
+        An object of another unit class, or a string, raises TypeError.
+
         Gas flow, `gas_flow` (case-insensitive):
 
         - None (default): one density, the inlet's, for the whole pipe. With a
@@ -328,6 +336,14 @@ class PipelineEngine:
         net = self.data.get("network")
         if net is not None and not isinstance(net, PipelineNetwork):
             raise TypeError("`network` must be a PipelineNetwork instance.")
+
+        # `density` and `viscosity`: a bare number is read in the SI unit, with
+        # a warning that names it. A bare density raised AttributeError in
+        # run(), and a Pressure given as the density was read as kg/m3.
+        if self.data.get("density") is not None:
+            self.data["density"] = as_density(self.data["density"], "PipelineEngine density")
+        if self.data.get("viscosity") is not None:
+            self.data["viscosity"] = as_viscosity(self.data["viscosity"], "PipelineEngine viscosity")
 
         self._fit_diameters()
         if self.data.get("length") is not None:
