@@ -29,9 +29,26 @@ class PipeCostModel:
         return cls(default_costs)
 
     def get_pipe_cost(self, nominal_diameter: Union[str, float, int], material: str) -> float:
-        """Retrieves the cost per meter for a given pipe size and material."""
-        dia_str = str(int(nominal_diameter))
-        return self._data.get(material, {}).get(dia_str, 0.0)
+        """
+        Retrieves the cost per meter for a given pipe size and material.
+
+        The size is the nominal pipe size in inches (4, 2.5, "6"). A size or
+        a material that is not in the cost data costs 0.0.
+
+        The size used to be cut to a whole number with int(). A nominal size
+        converted to inches is not always exact (NPS 6 comes back as
+        5.999999999999999, NPS 12 as 11.999999999999998), so 6 in and 12 in
+        pipes were looked up as 5 in and 11 in and cost nothing, and 2.5 in
+        and 3 in pipes took the 2 in price.
+        """
+        size = float(nominal_diameter)
+        for key, cost in self._data.get(material, {}).items():
+            try:
+                if abs(float(key) - size) < 1e-6:
+                    return cost
+            except (TypeError, ValueError):
+                continue
+        return 0.0
 
     def calculate_network_cost(self, network: PipelineNetwork) -> float:
         """Calculates the total cost of all pipes in a given network."""
