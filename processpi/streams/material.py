@@ -167,7 +167,7 @@ class MaterialStream:
     # Stream utilities
     # -----------------------------
     def copy(self, name: str):
-        return MaterialStream(
+        twin = MaterialStream(
             name=name,
             component=self.component,
             pressure=self.pressure,
@@ -182,6 +182,13 @@ class MaterialStream:
             molecular_weights=self.molecular_weights.copy(),
             phase=self.phase,
         )
+        # The density and heat capacity above may have come from the component
+        # at this stream's state. Only the ones the original was given count as
+        # given on the copy; otherwise a heat exchanger would hold on to them
+        # where it re-evaluates the original's at its mean temperature.
+        twin.given_density = self.given_density
+        twin.given_specific_heat = self.given_specific_heat
+        return twin
 
     def __repr__(self) -> str:
         return f"<MaterialStream {self.name}, P={self.pressure}, T={self.temperature}, Q={self.flow_rate}, comps={self.components}>"
