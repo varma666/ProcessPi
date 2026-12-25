@@ -89,6 +89,7 @@ nav:
       - Equipment:
           - Overview: user-guide/equipment/overview.md
           - Heat Exchangers: user-guide/equipment/heat_exchangers/overview.md
+          - Absorbers and Strippers: user-guide/equipment/absorption_column.md
           - Pressure Vessels: user-guide/equipment/pressure_vessel.md
           - Distillation Columns: user-guide/equipment/distillation_column.md
           - Packed Column Hydraulics: user-guide/equipment/packed_column.md

@@ -1,6 +1,7 @@
 """Equipment package for ProcessPI v0.3.0."""
 
 from .heatexchangers import *
+from .absorption import AbsorptionEngine, AbsorptionResults
 from .pressure_vessel import PressureVessel, PressureVesselEngine, PressureVessels
 from .distillation import DistillationColumn, DistillationEngine, DistillationResults
 from .distillation import PackedColumnEngine, PackedColumnResults
@@ -19,6 +20,8 @@ __all__ = [
     "ReboilerHX",
     "EvaporatorHX",
     "BellDelawareHX",
+    "AbsorptionEngine",
+    "AbsorptionResults",
     "PressureVessel",
     "PressureVessels",
     "PressureVesselEngine",
