@@ -33,7 +33,11 @@ class CatalystActivity(CalculationBase):
         Equation:
             da/dt = -k_d * a^n
             => if n = 1: a = a0 exp(-k_d t)
-               if n != 1: a = a0 * [1 + (n-1) k_d t / a0^{(n-1)}]^(-1/(n-1))
+               if n != 1: a = a0 * [1 + (n-1) k_d t * a0^{(n-1)}]^(-1/(n-1))
+            (separate the variables: a^(1-n) = a0^(1-n) + (n-1) k_d t, then
+            take a0^(1-n) out of the bracket). For n = 2 and a0 = 1 this is
+            a = 1 / (1 + k_d t), Eq. (7-114) of Perry's Chemical Engineers'
+            Handbook, 8th ed., p. 7-23.
 
     3) Temperature correction for activity-related constants (Arrhenius):
         model = "arrhenius_correction"
@@ -100,8 +104,10 @@ class CatalystActivity(CalculationBase):
         if n == 1.0:
             a = a0 * math.exp(-k_d * t)
         else:
-            # a = a0 * [1 + (n-1) k_d t / a0^{(n-1)}]^(-1/(n-1))
-            denom = 1.0 + (n - 1.0) * k_d * t / (a0 ** (n - 1.0))
+            # a = a0 * [1 + (n-1) k_d t * a0^{(n-1)}]^(-1/(n-1))
+            # The a0 factor multiplies: it was a division, which is the same
+            # only for a0 = 1 and gave the wrong activity for any other a0.
+            denom = 1.0 + (n - 1.0) * k_d * t * (a0 ** (n - 1.0))
             if denom <= 0:
                 # Model breakdown; clamp to small positive value
                 denom = 1e-12
