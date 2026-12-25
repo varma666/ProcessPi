@@ -30,7 +30,7 @@ form before design/fabrication use.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import acos, asin, cos, log, pi, radians, sin, sqrt
+from math import acos, asin, cos, log, pi, radians, sin, sqrt, tan
 from typing import Any, Dict, List, Optional
 
 from processpi.calculations.base import CalculationBase
@@ -1707,11 +1707,127 @@ class PressureVessel(CalculationBase):
     # VOLUME
     # ------------------------------------------------------------------------
 
+    def _torispherical_geometry(
+        self,
+        radius_m: float,
+    ) -> Dict[str, float]:
+        """
+        Inside shape of a torispherical head, as `head_thickness` and
+        `_head_surface_area` take it: crown radius L (the ``crown_radius``
+        input, the inside diameter by default) and knuckle radius
+        r = 0.06 L.
+
+        The centre of the crown is on the vessel axis. The centre of the
+        knuckle is on the tangent line, (R - r) from the axis. The two
+        arcs touch, so their centres are (L - r) apart, and the line
+        through both centres makes an angle b with the axis:
+
+            sin(b) = (R - r) / (L - r)
+
+        b is the half angle of the crown cap. The knuckle turns through
+        pi/2 - b, from the tangent line to the cap.
+
+        The head exists for R <= L (at L = R it is a hemisphere) and
+        r <= R; outside that a ValueError is raised.
+        """
+        crown = self.inputs.get("crown_radius")
+        crown_m = (
+            _value(crown, "crown_radius", "m")
+            if crown is not None
+            else 2.0 * radius_m
+        )
+        knuckle_m = 0.06 * crown_m
+
+        if crown_m < radius_m or knuckle_m > radius_m:
+            raise ValueError(
+                "crown_radius must be between the inside radius of the "
+                "vessel and the inside radius divided by 0.06 for a "
+                "torispherical head with a knuckle radius of 0.06 times "
+                "the crown radius."
+            )
+
+        return {
+            "crown_radius": crown_m,
+            "knuckle_radius": knuckle_m,
+            "beta": asin(
+                min(1.0, (radius_m - knuckle_m) / (crown_m - knuckle_m))
+            ),
+        }
+
+    @staticmethod
+    def _knuckle_volume(
+        radius_m: float,
+        knuckle_m: float,
+        distance_m: float,
+    ) -> float:
+        """
+        Volume inside the knuckle of a torispherical head between the
+        tangent line and a parallel plane a distance ``w`` into the head.
+
+        The knuckle is an arc of radius r whose centre sits on the tangent
+        line, (R - r) from the vessel axis. A distance w from the tangent
+        line the inside radius is (R - r) + sqrt(r^2 - w^2), so
+
+            V(w) = pi Int_0^w [(R - r) + sqrt(r^2 - x^2)]^2 dx
+                 = pi { [(R - r)^2 + r^2] w - w^3 / 3
+                        + (R - r) [w sqrt(r^2 - w^2) + r^2 asin(w / r)] }
+
+        using Int sqrt(r^2 - x^2) dx
+        = [x sqrt(r^2 - x^2) + r^2 asin(x / r)] / 2.
+        """
+        offset = radius_m - knuckle_m
+        w = distance_m
+
+        return pi * (
+            (offset ** 2 + knuckle_m ** 2) * w
+            - w ** 3 / 3.0
+            + offset * (
+                w * sqrt(max(0.0, knuckle_m ** 2 - w ** 2))
+                + knuckle_m ** 2 * asin(min(1.0, w / knuckle_m))
+            )
+        )
+
     def _head_volume(
         self,
         radius_m: float,
         head_type: str,
     ) -> float:
+        """
+        Volume of BOTH heads on the inside radius R.
+
+        Each head has the shape that `head_thickness` and
+        `_head_surface_area` assume. No straight flange is counted: the
+        vessel length is the straight length between the tangent lines.
+
+        Per head:
+
+        - flat: 0
+        - hemispherical: 2 pi R^3 / 3
+        - 2:1 ellipsoidal (depth R / 2): pi R^3 / 3
+        - conical (half apex angle a, the ``cone_half_angle`` input): a
+          cone of base radius R and height R / tan(a),
+
+              V = pi R^2 (R / tan a) / 3 = pi R^3 / (3 tan a)
+
+        - torispherical (crown radius L, knuckle radius r = 0.06 L and
+          cap half angle b from `_torispherical_geometry`): the crown is
+          a cap of a sphere of radius L, h = L (1 - cos b) high. A plane
+          u above the apex cuts the sphere at radius^2 = 2 L u - u^2, so
+
+              V_cap = pi Int_0^h (2 L u - u^2) du = pi h^2 (3 L - h) / 3
+
+          The knuckle runs from the tangent line to the cap, r cos(b)
+          deep, and its volume is `_knuckle_volume` at w = r cos(b).
+          For L = D this gives 0.080999 D^3 per head and a head
+          0.169338 D deep.
+
+        The conical and torispherical heads used fixed factors before:
+        pi R^3 / 6 and pi R^3 / 4 per head. The first is a cone as deep
+        as a 2:1 ellipsoidal head (R / 2), a half apex angle of 63.4
+        degrees, whatever ``cone_half_angle`` was; `head_thickness`
+        accepts 30 degrees at most. The second is 0.0982 D^3, 21% above
+        the L = D, r = 0.06 L head.
+        """
         normalized = {
             "2:1_ellipsoidal": "ellipsoidal",
             "2:1 ellipsoidal": "ellipsoidal",
@@ -1723,12 +1839,33 @@ class PressureVessel(CalculationBase):
             str(head_type).strip().lower(),
         )
 
+        if normalized == "conical":
+            alpha = radians(
+                _cone_half_angle_degrees(self.inputs.get("cone_half_angle"))
+            )
+
+            return 2.0 * pi * radius_m ** 3 / (3.0 * tan(alpha))
+
+        if normalized == "torispherical":
+            shape = self._torispherical_geometry(radius_m)
+            crown_m = shape["crown_radius"]
+            knuckle_m = shape["knuckle_radius"]
+            beta = shape["beta"]
+            cap_height = crown_m * (1.0 - cos(beta))
+            cap = pi * cap_height ** 2 * (3.0 * crown_m - cap_height) / 3.0
+            knuckle = self._knuckle_volume(
+                radius_m,
+                knuckle_m,
+                knuckle_m * cos(beta),
+            )
+
+            return 2.0 * (cap + knuckle)
+
+        # Flat, 2:1 ellipsoidal and hemispherical heads: unchanged.
         factors = {
             "flat": 0.0,
             "ellipsoidal": 2.0 / 3.0,
-            "torispherical": 0.5,
             "hemispherical": 4.0 / 3.0,
-            "conical": 1.0 / 3.0,
         }
 
         return (
