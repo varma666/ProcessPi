@@ -7,7 +7,7 @@ class RohsenowBoiling(CalculationBase):
     Rohsenow correlation for **pool boiling heat transfer**.
 
     **Formula:**
-        q'' = μ_l * h_fg * [ (g * (ρ_l - ρ_v) / σ)^(1/2) ] * [ Cp_l * (ΔT / (h_fg * Pr_l^n)) ]^3
+        q'' = μ_l * h_fg * [ (g * (ρ_l - ρ_v) / σ)^(1/2) ] * [ Cp_l * ΔT / (C_sf * h_fg * Pr_l^n) ]^3
 
     **Where:**
         * q'' = Heat flux [W/m²]
@@ -17,9 +17,36 @@ class RohsenowBoiling(CalculationBase):
         * ρ_l, ρ_v = Liquid and vapor densities [kg/m³]
         * σ = Surface tension [N/m]
         * Cp_l = Specific heat of liquid [J/kg·K]
-        * ΔT = (T_wall – T_sat) [K]
+        * ΔT = (T_wall - T_sat) [K]
         * Pr_l = Prandtl number of liquid
         * n = empirical constant (usually 1.0 for water, 1.7 for other fluids)
+        * C_sf = constant of the liquid and surface pair (dimensionless)
+
+    **The constant C_sf:**
+        The correlation is fitted per liquid and surface. Perry's Chemical
+        Engineers' Handbook, 9th ed., Table 5-4 (its C_nb) gives:
+
+            water on scored copper                          0.0068
+            water on polished copper                        0.013
+            water on mechanically polished stainless steel  0.013
+            ethanol on chromium                             0.0027
+            n-pentane on chromium                           0.015
+
+        The heat flux goes with 1 / C_sf^3, so the constant matters: 0.0068
+        gives 7 times the flux of 0.013. The default is 0.013 (water on
+        polished copper or mechanically polished stainless steel), which
+        goes with the default n = 1.0 for water.
+
+    **Source:**
+        Perry 9th ed., Section 5, Eq. (5-96) to (5-98) and Table 5-4:
+        Nu = h L_c / k_l = Ja^2 / (C_nb^3 Pr_l^m), with
+        L_c = [σ / ((ρ_l - ρ_v) g)]^(1/2), Ja = Cp_l ΔT / h_fg and q'' = h ΔT.
+        With k_l = μ_l Cp_l / Pr_l this is the formula above, C_sf = C_nb and
+        n = (m + 1) / 3 (m = 2.0 for water, 4.1 for the other liquids of the
+        table). The same form with C_sf is Eq. [9.3.5] of the Wolverine
+        Engineering Data Book III, chapter 9. Perry notes that errors of
+        100 percent in q'' are possible, and the correlation holds only in
+        the nucleate regime, below the peak heat flux.
 
     **Inputs:**
         * mu_l
@@ -32,6 +59,7 @@ class RohsenowBoiling(CalculationBase):
         * dT
         * Pr_l
         * n  (default: 1.0)
+        * C_sf  (default: 0.013)
 
     **Output:**
         * HeatFlux [W/m²]
@@ -54,9 +82,12 @@ class RohsenowBoiling(CalculationBase):
         dT    = self._get_value(self.inputs["dT"], "temperature")
         Pr_l  = self._get_value(self.inputs["Pr_l"], "dimensionless")
         n     = self.inputs.get("n", 1.0)
+        C_sf  = self._get_value(self.inputs.get("C_sf", 0.013), "dimensionless")
+        if C_sf <= 0:
+            raise ValueError(f"C_sf must be positive, got {C_sf}")
 
         term1 = mu_l * h_fg * math.sqrt(g * (rho_l - rho_v) / sigma)
-        term2 = (Cp_l * dT / (h_fg * (Pr_l ** n))) ** 3
+        term2 = (Cp_l * dT / (C_sf * h_fg * (Pr_l ** n))) ** 3
         q_flux = term1 * term2
 
         return HeatFlux(q_flux)
