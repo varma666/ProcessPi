@@ -50,7 +50,9 @@ class EthylisopropylEther(Component):
     _critical_acentric_factor = 0.3056
 
     _density_constants = [0.8185, 0.26929, 489.0, 0.30621]
-    _specific_heat_constants = [106520, 292.15, 0.0, 0.0, 0.0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-167 (cmpd. no. 143).
+    # C1 was 106520 (two digits swapped).
+    _specific_heat_constants = [106250, 292.15, 0.0, 0.0, 0.0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 298.15-1200 K:
     # Table 2-156, p. 2-178 (cmpd. no. 143, Ethylisopropyl ether).
     _ideal_gas_heat_capacity_constants = [1.0953E5, 3.0032E5, 1.7988E3, 2.1311E5, 817.35]

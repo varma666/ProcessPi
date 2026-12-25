@@ -50,7 +50,9 @@ class PentanoicAcid(Component):
     _critical_acentric_factor = 0.7052
 
     _density_constants = [0.73455, 0.25636, 639.16, 0.25522]
-    _specific_heat_constants = [145080, 28.344, 0.6372, 0.0, 0.0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-169 (cmpd. no. 280).
+    # C1 was 145080.
+    _specific_heat_constants = [145050, 28.344, 0.6372, 0.0, 0.0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 298.15-1500 K:
     # Table 2-156, p. 2-180 (cmpd. no. 280, Pentanoic acid).
     _ideal_gas_heat_capacity_constants = [2.836E5, 1.08E5, 2.107E3, -3.56E5, 283]

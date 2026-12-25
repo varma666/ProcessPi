@@ -50,7 +50,9 @@ class DibutylEther(Component):
     _critical_acentric_factor = 0.4476
 
     _density_constants = [0.55941, 0.27243, 584.1, 0.29932]
-    _specific_heat_constants = [270720,-259.83,0.95247,0,0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-166 (cmpd. no. 84).
+    # C3 was 0.95247 (two digits swapped).
+    _specific_heat_constants = [270720,-259.83,0.95427,0,0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 200-1500 K:
     # Table 2-156, p. 2-177 (cmpd. no. 84, Dibutyl ether).
     _ideal_gas_heat_capacity_constants = [1.6122E5, 4.4777E5, 1.6831E3, 2.918E5, 781.6]

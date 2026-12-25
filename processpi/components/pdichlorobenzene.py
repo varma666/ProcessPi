@@ -59,7 +59,9 @@ class Pdichlorobenzene(Component):
     # Vapour thermal conductivity, DIPPR Eq. 102, W/(m K), 447.21-1000 K:
     # Table 2-314, p. 2-434 (cmpd. no. 87, p-Dichlorobenzene).
     _vapor_thermal_conductivity_constants = [-1520.8, 0.754, -4.3328E+09, 0]
-    _vapor_pressure_constants = [88.31, -8463.50, -9.6308, 4.58e-06, 2.0]
+    # Vapour pressure, Pa: Perry's 8th ed., Table 2-8, p. 2-56 (cmpd. no. 87).
+    # C2 was -8463.50 and C4 was cut to 4.58e-06.
+    _vapor_pressure_constants = [88.31, -8463.40, -9.6308, 4.5833e-06, 2.0]
     _enthalpy_constants = [5.9765e-7, 0.38559, 0.0, 0.0, 0.0]
     # Vapour viscosity, DIPPR Eq. 102, Pa s, 326.14-1000 K:
     # Table 2-312, p. 2-422 (cmpd. no. 87, p-Dichlorobenzene).

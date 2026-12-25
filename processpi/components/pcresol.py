@@ -50,7 +50,9 @@ class Pcresol(Component):
     _critical_acentric_factor = 0.5072
 
     _density_constants = [1.1503, 0.31861, 704.65, 0.30104]
-    _specific_heat_constants = [259980,-1112.30,4.9427,-0.0054376,0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-166 (cmpd. no. 61).
+    # C4 was -0.0054376 (two digits swapped).
+    _specific_heat_constants = [259980,-1112.30,4.9427,-0.0054367,0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 200-1500 K:
     # Table 2-156, p. 2-177 (cmpd. no. 61, p-Cresol).
     _ideal_gas_heat_capacity_constants = [0.7384E5, 2.908E5, 1.4559E3, 2.091E5, 650.42]

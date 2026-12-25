@@ -50,7 +50,9 @@ class _2Hexanone(Component):
     _critical_acentric_factor = 0.3846
 
     _density_constants = [0.67816, 0.25634, 587.61, 0.28365]
-    _specific_heat_constants = [208205, -107.47, 0.2062, 0.00070293, 0.0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-167 (cmpd. no. 175).
+    # C1 was 208205 (two digits swapped).
+    _specific_heat_constants = [208250, -107.47, 0.2062, 0.00070293, 0.0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 200-1200 K:
     # Table 2-156, p. 2-178 (cmpd. no. 175, 2-Hexanone).
     _ideal_gas_heat_capacity_constants = [1.094E5, 1.807E5, 0.689E3, 1.474E5, 1772]

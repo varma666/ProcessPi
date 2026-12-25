@@ -50,7 +50,9 @@ class PropylMercaptan(Component):
     _critical_acentric_factor = 0.2318
 
     _density_constants = [1.0714, 0.27214, 536.6, 0.29481]
-    _specific_heat_constants = [167300, -319.1, 0.8127, 0.0, 0.0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-170 (cmpd. no. 308).
+    # C1 was 167300.
+    _specific_heat_constants = [167330, -319.1, 0.8127, 0.0, 0.0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 200-1500 K:
     # Table 2-156, p. 2-181 (cmpd. no. 308, Propyl mercaptan).
     _ideal_gas_heat_capacity_constants = [0.7474E5, 1.9523E5, 1.631E3, 1.2112E5, 750.92]

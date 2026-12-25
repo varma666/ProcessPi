@@ -50,7 +50,9 @@ class _2Butanol(Component):
     _critical_acentric_factor = 0.5692
 
     _density_constants = [0.9682, 0.26244, 535.9, 0.26749]
-    _specific_heat_constants = [426790,-3694.30,13.828,-0.0135,0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-165 (cmpd. no. 35).
+    # C2 was -3694.30.
+    _specific_heat_constants = [426790,-3694.60,13.828,-0.0135,0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 298.15-1500 K:
     # Table 2-156, p. 2-176 (cmpd. no. 35, 2-Butanol).
     _ideal_gas_heat_capacity_constants = [0.90878E5, 2.5508E5, 1.893E3, 1.852E5, 832.13]
