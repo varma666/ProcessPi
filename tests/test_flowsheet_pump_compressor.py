@@ -13,7 +13,9 @@ from math import log
 import pytest
 
 import processpi.equipment as equipment
-from processpi.components import Benzene, Decane, Gas, Mixture, Nitrogen, Oxygen, Toluene, Water
+from processpi.components import (
+    Benzene, Carbondioxide, Decane, Gas, Methane, Mixture, Nitrogen, Oxygen, Propane, Toluene, Water,
+)
 from processpi.constants import R_UNIVERSAL
 from processpi.integration.flowsheet import Flowsheet
 from processpi.streams import MaterialStream
@@ -296,6 +298,57 @@ def test_compressor_against_an_independent_integration():
     assert data["isentropic_power_w"] == pytest.approx(2.0 * dh_s, rel=1e-5)
     assert data["shaft_power_w"] == pytest.approx(2.0 * dh_s / eta, rel=1e-5)
     assert data["outlet_temperature"].value == pytest.approx(446.8476, abs=2e-3)
+
+
+@pytest.mark.parametrize("cls, t1, ratio, eta, grid_top, t_tol, rel_tol", [
+    (Methane, 300.0, 30.0, 0.85, 700.0, 1e-2, 1e-4),
+    (Propane, 250.0, 2.5, 0.72, 320.0, 2e-4, 1e-5),
+    (Carbondioxide, 600.0, 30.0, 0.85, 1250.0, 1e-2, 1e-4),
+])
+def test_compressor_converges_where_newton_cycles_within_the_temperature_resolution(
+        cls, t1, ratio, eta, grid_top, t_tol, rel_tol):
+    # Cp is evaluated through Temperature, which keeps 1e-4 K, so the function
+    # Newton solves is a fine staircase. In these cases a riser straddles the
+    # root: the iteration steps back and forth by about 5e-6 K and never takes
+    # a step below 1e-9 K, which used to end in "did not converge". The answer
+    # it circles is checked here against the independent trapezoid integration
+    # of the test above (0.025 K grid, inverted by interpolation).
+    #
+    # Tolerances: at a ratio of 2.5 the two agree as in the test above
+    # (2e-4 K). At a ratio of 30 the unit's 8-interval Simpson rule spans
+    # about 300 K and differs from the fine trapezoid by 3.7e-3 K (methane,
+    # T2 625.9009 against 625.9046 K) and 1.1e-3 K (carbon dioxide), 1.2e-5
+    # and 2.5e-6 of the power; that is the integration rule, not the
+    # iteration, so those two rows use 1e-2 K and 1e-4.
+    r = R_UNIVERSAL * 1000.0 / cls.molecular_weight
+    data, out = run(equipment.Compressor("K", pressure_ratio=ratio, efficiency=eta),
+                    stream({cls: 1.0}, t1, Pressure(1, "bar"), "gas", kg_s=1.0))
+    entropy = Cumulative(lambda x: gas_cp(cls, x) / x, t1, grid_top)
+    enthalpy = Cumulative(lambda x: gas_cp(cls, x), t1, grid_top)
+    t2s = entropy.solve(r * log(ratio))
+    dh_s = enthalpy.at(t2s)
+    t2 = enthalpy.solve(dh_s / eta)
+    assert data["isentropic_outlet_temperature"].value == pytest.approx(t2s, abs=t_tol)
+    assert data["outlet_temperature"].value == pytest.approx(t2, abs=t_tol)
+    assert data["shaft_power_w"] == pytest.approx(dh_s / eta, rel=rel_tol)
+    assert out.temperature.value == pytest.approx(t2, abs=t_tol)
+
+
+def test_compressor_still_refuses_an_iteration_that_does_not_settle():
+    # The acceptance is for a cycle inside the 1e-4 K that Temperature keeps,
+    # not for any iteration that runs out of steps: a function whose Newton
+    # steps stay at 1e-3 K is still an error.
+    unit = equipment.Compressor("K", pressure_ratio=2, efficiency=0.8)
+    sign = [1.0]
+
+    def f(t):
+        sign[0] = -sign[0]
+        return sign[0] * 1e-3
+
+    with pytest.raises(RuntimeError, match="did not converge"):
+        unit._solve(f, lambda t: 1.0, 400.0)
+    # ... and one that cycles by 5e-6 K is accepted, within that of where it started.
+    assert unit._solve(lambda t: -f(t) * 5e-3, lambda t: 1.0, 400.0) == pytest.approx(400.0, abs=1e-5)
 
 
 def test_compressor_small_ratio_is_perry_constant_k_formula():

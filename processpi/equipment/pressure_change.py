@@ -68,6 +68,10 @@ from .mixing import _SIMPSON_INTERVALS, _mass_flow_kg_s, _phase_name, _species, 
 # Standard gravity, m/s2: Perry's 8th ed., Table 1-14, p. 1-20.
 G0 = 9.80665
 
+# ``Temperature`` rounds its base value to 4 decimals (processpi/units/temperature.py),
+# so a property evaluated through it does not change within 1e-4 K.
+_TEMPERATURE_RESOLUTION_K = 1e-4
+
 # Half-width, K, of the central difference that gives the liquid's volume
 # expansivity from its density correlation.
 _EXPANSIVITY_STEP_K = 0.5
@@ -340,12 +344,25 @@ class Compressor(Equipment):
         return self.data
 
     def _solve(self, f: Callable[[float], float], dfdt: Callable[[float], float], t: float) -> float:
-        """Newton's method on a function that rises with temperature."""
+        """
+        Newton's method on a function that rises with temperature.
+
+        The heat capacity is evaluated through ``Temperature``, which keeps
+        1e-4 K, so the function is a very fine staircase and not a smooth
+        curve. Where a riser of the staircase straddles the root, the
+        iteration steps back and forth across it (by about 5e-6 K) and never
+        takes a step below 1e-9 K. Such an iteration has found the root as
+        closely as the function defines it, so it is accepted when its last
+        step is below the 1e-4 K the function resolves.
+        """
+        step = 0.0
         for _ in range(50):
             step = f(t) / dfdt(t)
             t -= step
             if abs(step) < 1e-9:
                 return t
+        if abs(step) < _TEMPERATURE_RESOLUTION_K:
+            return t
         raise RuntimeError(f"{self.name}: the outlet temperature did not converge.")
 
     def _check_phase(self, species, temperature: Temperature, pressure: Pressure) -> None:
