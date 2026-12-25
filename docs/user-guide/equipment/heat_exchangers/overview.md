@@ -92,6 +92,69 @@ The double-pipe design has no film-coefficient model, so it uses either
 keyword as the design U (350 W/m²·K, `u_basis` `"default"`, when none is
 given).
 
+### Condensate properties of a condenser
+
+The condensing film coefficient of a `condenser` is the Nusselt equation
+for a vertical surface (Perry's 8th ed., p. 5-12, Eq. 5-79). It needs the
+density, viscosity and thermal conductivity of the condensate. Each one
+is taken from the first of these that gives it:
+
+-   the `condensate_density` (kg/m³), `condensate_viscosity` (Pa·s) and
+    `condensate_k` (W/m·K) specifications;
+-   the hot stream's component as a liquid at the condensing temperature
+    and the stream pressure;
+-   a guess (50 times the vapour density, 3e-4 Pa·s, 0.1 W/m·K), reported
+    with an `ASSUMPTION_WARNING`.
+
+The component is used when it describes a liquid: denser, more viscous
+and more conductive than the same component as a gas. The placeholders
+(`Gas`, `Vapor`, `Oil`, `OrganicLiquid`, `InorganicLiquid`) do not, and
+neither does `Steam`, which returns the CoolProp values at the stream
+temperature and pressure whatever the phase. The hot stream must also be
+given as a vapour (`phase="vapor"`). For those cases give the three
+specifications. The results report the values used and where each came
+from (`"given"`, `"component"` or `"default"`) in
+`condensate_properties`.
+
+``` python
+from processpi.components import Steam, Water
+from processpi.equipment.heatexchangers import HeatExchangerEngine
+from processpi.streams import MaterialStream
+from processpi.units import MassFlowRate, Pressure, Temperature
+
+
+def condenser(component, **specs):
+    steam = MaterialStream("steam", component=component, phase="vapor", temperature=Temperature(120, "C"),
+                           pressure=Pressure(1.9, "bar"), mass_flow=MassFlowRate(2, "kg/s"))
+    water = MaterialStream("cw", component=Water(), phase="liquid", temperature=Temperature(25, "C"),
+                           pressure=Pressure(1, "bar"), mass_flow=MassFlowRate(40, "kg/s"))
+    engine = HeatExchangerEngine().fit(hx_type="condenser", hot_in=steam, cold_in=water,
+                                       latent_heat=2_135_500, mode="design", **specs)
+    return engine.run().data
+
+
+for label, data in (
+    ("Water", condenser(Water())),
+    ("Steam", condenser(Steam())),
+    ("Steam, given", condenser(Steam(), condensate_density=943.1, condensate_viscosity=2.32e-4, condensate_k=0.682)),
+):
+    basis = data["condensate_properties"]
+    print(f"{label:13s} h = {data['h_shell']:6.0f} W/m2K, area = {data['Area'].to('m2').value:5.1f} m2, "
+          f"rho = {basis['density_kg_m3']:6.1f} kg/m3, mu = {basis['viscosity_Pa_s']:.3e} Pa s, "
+          f"k = {basis['k_W_mK']:.4f} W/m K, {basis['source']['density']}")
+```
+
+``` text
+Water         h =   4550 W/m2K, area =  43.3 m2, rho =  942.6 kg/m3, mu = 2.287e-04 Pa s, k = 0.6835 W/m K, component
+Steam         h =   1200 W/m2K, area =  76.4 m2, rho =   53.6 kg/m3, mu = 3.000e-04 Pa s, k = 0.1000 W/m K, default
+Steam, given  h =   4528 W/m2K, area =  37.9 m2, rho =  943.1 kg/m3, mu = 2.320e-04 Pa s, k = 0.6820 W/m K, given
+```
+
+The film coefficient is held between 1200 and 20 000 W/m²·K. The
+benzene condenser of the examples gives 718 W/m²·K from this equation
+(horizontal, 5 m tubes), so it is reported at the 1200 floor with or
+without its liquid properties.
+
 ### Functionality
 
 -   Validates MaterialStream objects
