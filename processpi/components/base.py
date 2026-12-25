@@ -196,6 +196,15 @@ class Component(ABC):
         a, b, Tc, n = self._density_constants
         T_celsius = self.temperature.to("C").value
         rho = a / (b ** (1 + (1 - (T_celsius / Tc)) ** n))
+        if isinstance(rho, complex):
+            # Above the correlation's critical temperature (1 - T/Tc) is
+            # negative and its power is a complex number, which Density then
+            # turned down as "'<' not supported between instances of 'complex'
+            # and 'int'". There is no liquid there.
+            raise ValueError(
+                f"{self.name} is above its critical temperature ({Tc:g} K) at {T:.2f} K, "
+                "so it has no liquid density."
+            )
         rho *= self.molecular_weight
         return Density(rho, "kg/m3")
 
