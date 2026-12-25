@@ -167,11 +167,22 @@ def test_shell_too_slow_in_its_smallest_shell_keeps_that_shell_and_warns():
     hx = _hx(cold_flow_kg_h=6_000.0)
     cold = hx._stream_props(hx.cold_in)
 
-    _, v_shell, _, ds_out, tube_passes = _quiet(
+    _, v_shell, tube_count, ds_out, tube_passes = _quiet(
         hx._check_velocities, GEOMETRY, hx._stream_props(hx.hot_in), cold, 2, 1, 0.5
     )
 
-    bundle = hx._calculate_bundle_diameter(GEOMETRY["tube_count"], TUBE_OD, tube_passes)
+    # The check moves the 138 tubes of GEOMETRY from 2 to 4 passes. 138 is
+    # 34.5 tubes per pass in 4 passes, and the count is now rounded inside the
+    # check, so it returns 140 tubes and the shell of 140 tubes. Before, it
+    # returned the 138 and their shell, and the caller made them 140:
+    #   bundle = hx._calculate_bundle_diameter(GEOMETRY["tube_count"], TUBE_OD, tube_passes)
+    # with ds_out 0.3719797927559971 m; it is 0.3742032169010763 m now. By
+    # hand, Db = do (N / K1)^(1/n1) with K1 = 0.175, n1 = 2.285 (4 passes):
+    #   138 tubes: 0.019 x (138 / 0.175)^(1/2.285) = 0.35198 m, + 20 mm = 0.37198 m
+    #   140 tubes: 0.019 x (140 / 0.175)^(1/2.285) = 0.35420 m, + 20 mm = 0.37420 m
+    assert (tube_count, tube_passes) == (140, 4)
+    bundle = hx._calculate_bundle_diameter(tube_count, TUBE_OD, tube_passes)
+    assert bundle == pytest.approx(0.35420, abs=1e-5)
     assert ds_out == pytest.approx(hx._calculate_shell_diameter(bundle), rel=1e-12)
     assert bundle < ds_out < 0.5  # it did adjust, down to the smallest shell
     area = hx._shell_crossflow_area(ds_out, 0.4 * ds_out, TUBE_PITCH, TUBE_OD)
