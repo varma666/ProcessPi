@@ -55,6 +55,8 @@ model.fit(fluid=Water(), flowrate=VolumetricFlowRate(50, "m3/h"), length=Length(
 
 The results report both: `summary["nominal_diameter"]` and the component `nominal_diameter` (None when only a bore was given), `summary["calculated_diameter_m"]` and the component `diameter` (the bore used).
 
+**Gas flow:** the pipe calculation uses the inlet density for the whole pipe. For a gas whose drop comes out above 10 % of its inlet pressure the run gives a `UserWarning`; `fit(gas_flow="isothermal")` rates a single pipe by the isothermal compressible equation instead. See [Gas flow](gas_flow.md).
+
 ---
 
 **`run()`**

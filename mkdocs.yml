@@ -84,6 +84,7 @@ nav:
           - Pipes: user-guide/pipe_lines/pipes.md
           - Fittings: user-guide/pipe_lines/fittings.md
           - Pipe Line Networks: user-guide/pipe_lines/network.md
+          - Gas Flow: user-guide/pipe_lines/gas_flow.md
           
       - Equipment:
           - Overview: user-guide/equipment/overview.md
