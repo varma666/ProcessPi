@@ -423,13 +423,13 @@ class PipelineNetwork:
                     size.append(f"ID {bore.to('mm'):.2f}")
                 desc += (
                     f"{indent}    Pipe: {', '.join(size) or 'diameter to be sized'}, "
-                    f"L={getattr(element, 'length', 'NA')}, "
-                    f"from {element.start_node.name} → {element.end_node.name}\n"
+                    f"L={getattr(element, 'length', 'NA')}"
+                    f"{self._edge_text(element)}\n"
                 )
             elif isinstance(element, Pump):
                 desc += (
-                    f"{indent}    Pump: {getattr(element, 'pump_type', 'Generic')}, "
-                    f"from {element.start_node.name} → {element.end_node.name}\n"
+                    f"{indent}    Pump: {getattr(element, 'pump_type', 'Generic')}"
+                    f"{self._edge_text(element)}\n"
                 )
             elif isinstance(element, Fitting):
                 where = getattr(element, 'node', None)
@@ -447,6 +447,21 @@ class PipelineNetwork:
                 desc += element.describe(level + 1)
         
         return desc
+
+    @staticmethod
+    def _edge_text(element: Any) -> str:
+        """
+        ", from A → B" for a pipe or pump placed between two nodes with
+        `add_edge`. Empty for one in a series or parallel block, which has no
+        nodes: `describe()` read `start_node.name` there and raised
+        AttributeError on every network built with `series()`, `parallel()`
+        or `add()`.
+        """
+        start = getattr(element, "start_node", None)
+        end = getattr(element, "end_node", None)
+        if start is None or end is None:
+            return ""
+        return f", from {start.name} → {end.name}"
 
     def schematic(self) -> str:
         """
