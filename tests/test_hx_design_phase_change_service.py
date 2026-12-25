@@ -352,21 +352,23 @@ def test_steam_heater_design_is_unchanged():
     # Values before this change (0378aed), unchanged by it.
     assert results["tube_count"] == 50
     assert _w(results["Area"], "m2") == pytest.approx(14.922565104551516, rel=1e-9)
-    # Three later changes moved the rest:
+    # Four later changes moved the rest:
     # - 4c54b3b takes fewer tube passes when the tube pressure drop is over
     #   its limit, here 2 -> 1, which halves the tube velocity
     #   (2.2786477605406357 -> 1.1393238802703178 m/s) and brings the tube
     #   pressure drop inside the limit: the status went from
     #   PRESSURE_DROP_FAILURE to OVERSIZED.
     # - 6cae1ce (#132) reports a velocity outside its band before an oversize:
-    #   the steam crosses the smallest shell that holds the bundle at
+    #   the steam crossed the smallest shell that holds the bundle at
     #   0.56 m/s, under the 10-30 m/s vapour band: HYDRAULIC_LIMITED.
     # - 70ca6a3 (#147) gave steam its ideal-gas heat capacity (1912.5 J/kg.K
     #   in place of the liquid's 4310.4), so the duty is 76.5 kW in place of
     #   172.4 kW, the benzene leaves colder and is denser at its mean
     #   temperature (875.81 kg/m3 at 295.35 K in place of 873.08 at 298.08):
     #   1.1393238802703178 -> 1.1357673538196382 m/s.
-    # Before all three:
+    # - Water then gave steam its ideal-gas density too (1.536 kg/m3 in place
+    #   of the liquid's 918.13): see the shell side below.
+    # Before all four:
     #   assert _velocity(results, "tube") == pytest.approx(2.2786477605406357, rel=1e-9)
     #   assert results["status"] == "PRESSURE_DROP_FAILURE"
     assert results["tube_passes"] == 1
@@ -380,7 +382,33 @@ def test_steam_heater_design_is_unchanged():
         10.0 / benzene["density_kg_m3"] / flow_area, rel=1e-9)
     assert _w(results["Q"], "W") == pytest.approx(76_502, rel=1e-4)
     assert _band(results, "shell") == (10.0, 30.0)
-    assert _velocity(results, "shell") == pytest.approx(0.557, abs=1e-3)
-    assert results["feasibility_summary"]["pressure_drop_ok"] is True
-    assert results["feasibility_summary"]["hydraulic_ok"] is False
-    assert results["status"] == "HYDRAULIC_LIMITED"
+    # The shell side. While Water returned the liquid's density for steam
+    # (918.13 kg/m3), the 2 kg/s crossed the smallest shell that holds the
+    # bundle (0.221 m) at 0.557 m/s, under the band, with both pressure drops
+    # inside their limits:
+    #   assert _velocity(results, "shell") == pytest.approx(0.557, abs=1e-3)
+    #   assert results["feasibility_summary"]["pressure_drop_ok"] is True
+    #   assert results["feasibility_summary"]["hydraulic_ok"] is False
+    #   assert results["status"] == "HYDRAULIC_LIMITED"
+    # Steam at its mean temperature (150 C) and 3 bar is an ideal gas of
+    #   rho = P M / (R T) = 3.0e5 x 0.018015 / (8.3145 x 423.15) = 1.536 kg/m3,
+    # 598 times the volume. That is 333 m/s in the 0.221 m shell, so the shell
+    # is opened up to 0.933 m, where the steam is inside the band:
+    steam = results["property_basis"]["hot"]
+    assert steam["phase"] == "vapor"
+    assert steam["density_kg_m3"] == pytest.approx(1.536, abs=1e-3)
+    shell = _w(results["shell_diameter"], "m")
+    assert shell == pytest.approx(0.933, abs=1e-3)
+    assert _velocity(results, "shell") == pytest.approx(18.692, abs=1e-3)
+    # By hand: the flow area between two baffles 0.4 D apart, where the gaps
+    # between the tubes are (pitch - do) / pitch = 0.2 of the shell's width.
+    assert _w(results["baffle_spacing"], "m") == pytest.approx(0.4 * shell, rel=1e-9)
+    assert _velocity(results, "shell") == pytest.approx(
+        2.0 / steam["density_kg_m3"] / (shell * 0.4 * shell * 0.2), rel=1e-9)
+    # The velocity is now inside its band, and the shell-side pressure drop
+    # of the gas (57.7 kPa) is over its 30 kPa limit.
+    assert results["feasibility_summary"]["hydraulic_ok"] is True
+    assert _w(results["shell_dp"], "Pa") == pytest.approx(57_712, rel=1e-4)
+    assert _w(results["shell_dp_limit"], "Pa") == pytest.approx(30_000)
+    assert results["feasibility_summary"]["pressure_drop_ok"] is False
+    assert results["status"] == "PRESSURE_DROP_FAILURE"
