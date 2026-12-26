@@ -26,6 +26,13 @@ class Water(Component):
     _vapor_viscosity_constants = [1.7096E-08, 1.1146, 0, 0]
 
     def density(self, temperature: Temperature = None) -> Density:
+        # The correlation below is the liquid's. In the gas phase the density
+        # is Component.density's (ideal gas law), as for every other
+        # component: water vapour at 120 C and 1 atm came out at 942.6 kg/m3
+        # here, where the ideal gas law gives 0.558. A density given to the
+        # component is Component.density's too: Water(density=...) ignored it.
+        if temperature is None and (self._density is not None or self.phase() == "gas"):
+            return super().density()
         temperature = temperature or self.temperature
         Tr = temperature.value / self._critical_temperature.value
         tou = 1 - Tr

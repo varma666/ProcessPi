@@ -80,6 +80,46 @@ def _phase_change_engine(hx_type, cold_kg_s=10, **extra):
 _CONDENSER_WATER_KG_S = 20
 
 
+# A condenser whose vapour really is slow in the shell. Two tests below need a
+# shell velocity under its band on every pass. They used the 120 C, 2 bar
+# condenser above, which was under the 10-30 m/s vapour band only because
+# Water returned the liquid's density for steam: at 942.63 kg/m3 the 3 kg/s
+# crossed the shell at 0.14 m/s. With the vapour's density (1.10 kg/m3) that
+# steam is too fast for the smallest shell that holds the bundle, the shell is
+# opened up until it is inside the band (16.94 m/s) and no pass violates it.
+#
+# This one is slow with the true vapour density: 0.5 kg/s of steam at 10 bar
+# (saturation 179.9 C, latent heat 2.01 MJ/kg in IAPWS-95) heating 46 kg/s of
+# pressurised water from 168 C, as in a feedwater heater. The vapour is dense,
+#   rho = P M / (R T) = 1.0e6 x 0.018015 / (8.3145 x 453.15) = 4.78 kg/m3,
+# and the small temperature difference (about 9 K) asks for a large bundle,
+# so the smallest shell that holds it leaves the steam a few m/s.
+def _slow_vapour_condenser():
+    hot_in = MaterialStream("hot_in", component=Water(),
+                            temperature=Temperature(180, "C"),
+                            pressure=Pressure(10, "bar"),
+                            mass_flow=MassFlowRate(0.5, "kg/s"), phase="vapor")
+    cold_in = MaterialStream("cold_in", component=Water(),
+                             temperature=Temperature(168, "C"),
+                             pressure=Pressure(20, "bar"),
+                             mass_flow=MassFlowRate(46, "kg/s"), phase="liquid")
+    engine = HeatExchangerEngine(method="kern")
+    engine.fit(hot_in=hot_in, cold_in=cold_in, hx_type="condenser", mode="design",
+               orientation="horizontal", condensation_mode="total",
+               condensing_side="shell", latent_heat=2.0e6)
+    return engine
+
+
+def _assert_slow_vapour(data):
+    """The premise of the fixture: a vapour's density, and a shell velocity
+    under the vapour band."""
+    assert data["property_basis"]["hot"]["phase"] == "vapor"
+    assert data["property_basis"]["hot"]["density_kg_m3"] == pytest.approx(4.78, abs=0.01)
+    assert tuple(data["shell_velocity_band"]) == (10.0, 30.0)
+    shell_velocity = float(getattr(data["shell_velocity"], "value", data["shell_velocity"]))
+    assert 0.0 < shell_velocity < 10.0
+
+
 def test_condenser_refuses_a_coolant_that_would_leave_hotter_than_the_vapour():
     """The 10 kg/s these condenser cases used before 35c8ef2."""
     engine = _phase_change_engine(
@@ -317,9 +357,11 @@ def test_hydraulic_violation_does_not_block_convergence():
     """This condenser sits outside its velocity band on every pass. The loop used
     to `continue` past the convergence test and report FAILED_CONVERGENCE while
     the U error fell to 0.26%."""
-    data = _quiet(_phase_change_engine(
-        "condenser", condensation_mode="total", condensing_side="shell",
-        latent_heat=2.1e6, cold_kg_s=_CONDENSER_WATER_KG_S).run).data
+    # The 120 C, 2 bar condenser this used is no longer outside its band (see
+    # _slow_vapour_condenser). It was, on each of its 4 passes, with the U
+    # error falling 20.07, 6.62, 2.12, 0.85 %.
+    data = _quiet(_slow_vapour_condenser().run).data
+    _assert_slow_vapour(data)
     # It is still outside its shell velocity band on every pass.
     assert len(data["convergence_history"]) > 1
     assert data["optimization_actions"].count("hydraulic_violation:['shell_velocity']") == len(
@@ -341,9 +383,10 @@ def test_shell_is_never_smaller_than_the_bundle():
     """Shrinking the shell to raise the shell velocity had no floor, so this
     condenser got a 0.58 m shell round a 0.69 m bundle and every geometry was
     then rejected for tube packing."""
-    data = _quiet(_phase_change_engine(
-        "condenser", condensation_mode="total", condensing_side="shell",
-        latent_heat=2.1e6, cold_kg_s=_CONDENSER_WATER_KG_S).run).data
+    # The 120 C, 2 bar condenser this used no longer wants a smaller shell
+    # (see _slow_vapour_condenser): its shell is now about twice its bundle.
+    data = _quiet(_slow_vapour_condenser().run).data
+    _assert_slow_vapour(data)
     from types import SimpleNamespace
 
     from processpi.equipment.heatexchangers.shell_and_tube import ShellAndTubeHX
