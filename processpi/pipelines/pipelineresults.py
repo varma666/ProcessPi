@@ -241,8 +241,11 @@ class PipelineResults:
                             return comp[key]
                     return default
 
-                # Extract variables directly
-                pressure_var = get_val(["pressure_drop", "pressure_drop_Pa", "dp_Pa"])
+                # Extract variables directly. A rated single pipe carries its
+                # drop as `total_dp` only; without that key here the column
+                # showed 0 for it. Network components have `pressure_drop_Pa`
+                # too, which is found first, so their rows do not change.
+                pressure_var = get_val(["pressure_drop", "pressure_drop_Pa", "dp_Pa", "total_dp"])
                 velocity_var = get_val(["velocity", "velocity_mps", "vel_mps"])
                 reynolds_var = get_val(["reynolds"])
                 friction_var = get_val(["friction_factor"])
