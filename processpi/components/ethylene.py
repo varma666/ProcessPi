@@ -13,11 +13,16 @@ class Ethylene(Component):
     _hx_corrosion_key = "hydrocarbon"
     _hx_velocity_key = "ethylene"
     _critical_temperature = Temperature(282.34, "K")
-    _critical_pressure = Pressure(5.41, "MPa") 
+    # Perry's 8th ed., Table 2-141, p. 2-139 (cmpd. no. 135): 5.041 MPa.
+    # It was 5.41 (two digits swapped), which did not agree with the Tc, Vc
+    # and Zc beside it: Pc Vc / (R Tc) = 0.302 against Zc = 0.281.
+    _critical_pressure = Pressure(5.041, "MPa")
     _critical_volume = Volume(0.131, "m3")  # Placeholder for critical volume per Kmole
     _critical_zc = 0.281  # Placeholder for critical compressibility factor
     _critical_acentric_factor = 0.0862  # Placeholder for critical acentric factor
-    _density_constants = [2.0961,0.27657,282.34,0.29174]
+    # Liquid density, DIPPR Eq. 105, Table 2-32, p. 2-100 (cmpd. no. 135).
+    # C4 was 0.29174 (two digits swapped).
+    _density_constants = [2.0961,0.27657,282.34,0.29147]
     _specific_heat_constants = [247390,-4428,40.936,-0.1697,0.00026816]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 60-1500 K:
     # Table 2-156, p. 2-178 (cmpd. no. 135, Ethylene).
