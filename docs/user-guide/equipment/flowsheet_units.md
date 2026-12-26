@@ -340,6 +340,135 @@ cool and condense).
 | `temperature_rise_k` | 0.1349 K |
 | `expansivity_per_k` | 0.001099 1/K |
 
+## Heater
+
+`Heater(name, temperature=None, duty_w=None, vapor_fraction=None, pressure=None, pressure_drop=None)`
+is a one-stream heater or cooler: inlet `in`, outlet `out`. The heat
+exchangers of the package need two process streams and a geometry or a U;
+this unit only takes the heat up or gives it off, and what supplies it
+(steam, cooling water, a furnace) is not modelled. Give exactly one of:
+
+- `temperature`: the outlet temperature. The duty follows.
+- `duty_w`: the heat added, in W, negative for a cooler (a `HeatFlow` also
+  works). The outlet temperature follows.
+- `vapor_fraction`: the molar vapour fraction of the outlet. 0 is the
+  saturated liquid at its bubble point, 1 the saturated vapour at its dew
+  point (Perry's Chemical Engineers' Handbook, 8th ed., p. 13-15), and a
+  value in between a partial vaporisation or condensation. The outlet
+  temperature and the duty follow.
+
+How it works:
+
+- The duty is the enthalpy the stream gains: Perry's steady-flow energy
+  balance, Eq. (4-155), p. 4-15, with no shaft work and no change of kinetic
+  or potential energy. It is worked out with the `FlashDrum` energy balance,
+  so a `Heater` followed by a `FlashDrum` at the heater outlet's state gives
+  the split of one `FlashDrum` with the heater's duty, and that drum needs no
+  heat. `heater.data["duty_w"]` is negative when heat is removed.
+- The outlet pressure is the inlet's unless `pressure` (outlet pressure) or
+  `pressure_drop` is given. A heater cannot raise the pressure
+  (`ValueError`). Enthalpies here do not depend on pressure, so the pressure
+  only moves the bubble and dew points.
+- The outlet is one stream, written like a `Valve` outlet: when it is
+  two-phase, `phase` is `"two-phase"` and `stream.vapor_fraction` holds the
+  molar vapour fraction.
+- A pure component boils at one temperature. Given a duty or a
+  `vapor_fraction` it leaves as a wet vapour at its boiling point. Given its
+  boiling point as `temperature`, it keeps the vapour fraction it arrives
+  with, as in an isothermal `FlashDrum`.
+- A stream with no flow gets its outlet state and a duty of zero; it cannot
+  take up a duty that is not zero (`ValueError`).
+
+### Example: preheat, flash and condense
+
+The 50/50 benzene/toluene feed of the first example is 40 % vaporised in a
+heater, the drum after it separates the phases, and a second heater condenses
+the vapour to its bubble point.
+
+```python
+from processpi.components import Benzene, Mixture, Toluene
+from processpi.equipment import FlashDrum, Heater
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(25, "C"), Pressure(1, "atm")
+feed = MaterialStream(
+    "feed",
+    component=Mixture({Benzene: 0.5, Toluene: 0.5}, temperature=t, pressure=p, phase="liquid"),
+    temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="liquid",
+)
+hot, vapor, liquid = MaterialStream("hot"), MaterialStream("vapor"), MaterialStream("liquid")
+condensate = MaterialStream("condensate")
+
+heater = Heater("E-101", vapor_fraction=0.4)      # vaporise 40 % (mole)
+drum = FlashDrum("V-101")                         # T and P: the heater outlet's
+condenser = Heater("E-102", vapor_fraction=0)     # cool to the bubble point
+
+fs = Flowsheet("Preheat, flash and condense")
+fs.connect(feed, heater, "in")
+fs.connect(hot, heater, "out", drum, "in")
+fs.connect(vapor, drum, "vapor", condenser, "in")
+drum.connect_outlet("liquid", liquid)
+condenser.connect_outlet("out", condensate)
+fs.run()
+fs.print_stream_table()
+```
+
+```
+Flowsheet: Preheat, flash and condense
+Stream        From            To              Phase           T, C   P, bar       kg/s      mol/s  Composition
+--------------------------------------------------------------------------------------------------------------
+feed          -               E-101:in        liquid         25.00   1.0132     8.5126        100  Benzene 0.5000, Toluene 0.5000
+hot           E-101:out       V-101:in        two-phase      94.83   1.0132     8.5126        100  Benzene 0.5000, Toluene 0.5000
+vapor         V-101:vapor     E-102:in        gas            94.83   1.0132     3.3303         40  Benzene 0.6332, Toluene 0.3668
+liquid        V-101:liquid    -               liquid         94.83   1.0132     5.1823         60  Benzene 0.4112, Toluene 0.5888
+condensate    E-102:out       -               liquid         88.49   1.0132     3.3303         40  Benzene 0.6332, Toluene 0.3668
+```
+
+| `data` key | `heater` (E-101) | `condenser` (E-102) |
+|---|---|---|
+| `specification` | `"vapor_fraction"` | `"vapor_fraction"` |
+| `temperature` | 94.83 C | 88.49 C |
+| `phase` | `"two-phase"` | `"liquid"` |
+| `vapor_fraction` | 0.4000 | 0.0 |
+| `duty_w` | 2348.6 kW | -1305.1 kW |
+
+The drum keeps the heater's split and needs no heat (`duty_w` 0.0). One
+`FlashDrum` given `duty_w=2348.6e3` on the same feed gives the same 94.83 C,
+3.3303 kg/s of vapour and 5.1823 kg/s of liquid. With the other
+specifications on this feed: `temperature=Temperature(60, "C")` takes
+528.4 kW and stays liquid, `duty_w=1.0e6` leaves at 89.56 C, still liquid,
+and `duty_w=-2.0e5` cools it to 11.20 C.
+
+### How close it is
+
+1 kg/s of water at 1 atm against the steam tables (IAPWS-95, from CoolProp):
+
+| Case | `Heater` | IAPWS-95 | Difference |
+|---|---|---|---|
+| liquid, 20 C to 80 C | 250.92 kW | 251.05 kW | 0.05 % low |
+| 20 C to half vaporised (`vapor_fraction=0.5`) | 1467.5 kW | 1463.3 kW | 0.29 % high |
+| 20 C to saturated vapour (`vapor_fraction=1`) | 2599.8 kW | 2591.5 kW | 0.32 % high |
+| 1500 kW into 20 C water (`duty_w=1.5e6`) | 51.44 % vaporised | 51.63 % | 0.37 % low |
+| 20 C to steam at 200 C, one heater | 2708.5 kW | 2791.4 kW | 3.0 % low |
+| the same in two heaters (`vapor_fraction=1`, then `temperature`) | 2791.1 kW | 2791.4 kW | 0.01 % low |
+
+The boiling point is the one of the component's vapour-pressure correlation,
+100.02 C at 1 atm.
+
+The energy balance changes a species' phase at the outlet temperature and
+uses its heat of vaporisation there. That is right at and near saturation,
+where a flash drum works. For a liquid heated far past its dew point in one
+step it is not: the heat of vaporisation of water at 200 C belongs to steam
+at 15.5 bar, which is 83 kJ/kg below steam at 200 C and 1 atm in the steam
+tables. Vaporise first and superheat in a second `Heater`, as in the last
+row. For the same reason one heater cannot take a liquid past a component's
+critical temperature (`ValueError`); two can.
+
+The outlet temperature is not checked against the range of the property
+correlations, and the model has no solid phase.
+
 ## Recycle loops
 
 `Flowsheet.run()` groups the units into loops and tears one stream in each

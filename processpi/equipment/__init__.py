@@ -8,6 +8,7 @@ from .distillation import PackedColumnEngine, PackedColumnResults
 from .mixing import Mixer, Splitter
 from .valve import Valve
 from .flash import FlashDrum
+from .heater import Heater
 from .pressure_change import Compressor, Pump
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "Splitter",
     "Valve",
     "FlashDrum",
+    "Heater",
     "Pump",
     "Compressor",
 ]
