@@ -698,232 +698,187 @@ The line decides what the drum does. At its outlet pressure, 3.41 bar, 9.1 %
 of the feed vaporises at 140 C (`drum.data["vapor_fraction"]`: 0.0906). At
 the pump's 5 atm the same drum would vaporise nothing.
 
-## ConversionReactor
+## Expander
 
-`Reaction(stoichiometry, key, conversion, heat_of_reaction_j_mol, name=None)`
-describes one reaction, and
-`ConversionReactor(name, reactions, temperature=None, duty_w=None, pressure=None, pressure_drop=None, reference_temperature=None, reference_phase="gas")`
-is the reactor: inlet `in`, outlet `out`. What reacts is an input. There are
-no kinetics and no equilibrium, so the unit does not check that the
-conversion can be reached.
+`Expander(name, outlet_pressure=None, pressure_ratio=None, efficiency=...)`
+takes shaft work out of a gas as its pressure falls (a gas turbine or
+turboexpander): inlet `in`, outlet `out`. It is the `Compressor` run the
+other way, with the same ideal-gas model and the same routines.
 
-A `Reaction` takes:
+- Give the outlet pressure, or `pressure_ratio`, which here is the inlet
+  pressure over the outlet pressure (at least 1), and the efficiency.
+- Adiabatic. The efficiency is the isentropic one of a turbine, the work
+  produced over the isentropic work, dH / (dH)_S: Perry's Chemical
+  Engineers' Handbook, 8th ed., Eq. (4-166), p. 4-16. It is the inverse of
+  the compressor's ratio, (dH)_S / dH (Eq. (4-167)): an expander produces
+  less than the isentropic work, a compressor needs more. It has no default
+  (Perry, p. 4-16: "usually range from 0.7 to 0.8"). Losses outside the gas
+  are not included; the GPSA Engineering Data Book, 12th ed. (SI), p. 13-48,
+  deducts "in the order of 2%" for shaft and bearings.
+- Ideal gas with the components' temperature-dependent ideal-gas Cp (pure,
+  or a `Mixture`). The isentropic outlet temperature T2s solves
+  integral(Cp/T dT, T1, T2s) = R ln(P2/P1) (Perry p. 4-7), which is
+  negative here, so the gas cools. The enthalpy drop is the isentropic one,
+  integral(Cp dT, T2s, T1), times the efficiency, and the outlet
+  temperature T2 (above T2s) is where the gas has given up that much.
+- `data["shaft_power_output_w"]` is the shaft power produced, in W, a
+  positive number: m times the enthalpy drop. In Perry's sign convention
+  (Eq. (4-163), Ws = dH, work done on the fluid) the shaft work of a
+  turbine is negative; this is its size. `isentropic_power_output_w` is
+  what an efficiency of 1 would give, and `isentropic_head_j_kg` the
+  isentropic enthalpy drop.
+- `data` also has `outlet_temperature`, `isentropic_outlet_temperature`,
+  `outlet_pressure`, `pressure_ratio` (inlet over outlet), `mass_flow`,
+  `molar_flow`, `efficiency`, `heat_capacity_ratio` (k = Cp/Cv at the
+  inlet), `dew_point_temperature` (of the gas at the outlet pressure;
+  `None` where the model finds none) and `below_dew_point`.
+- The outlet keeps the inlet's mass flow and composition and is written as
+  a gas. An outlet pressure above the inlet's raises `ValueError` (that is a
+  `Compressor`), and so does an inlet that is not a single-phase gas.
+- **A wet outlet.** An expander cools the gas and can take it below its dew
+  point. Condensation inside the machine is not modelled. When the outlet
+  temperature is below the dew point at the outlet pressure (Raoult's law,
+  as in `FlashDrum`), the unit warns and sets `below_dew_point`; the power
+  and the outlet temperature are then those of a gas that stays dry. An
+  adiabatic `FlashDrum` after the expander turns that outlet into the
+  vapour and liquid with the same enthalpy (second example).
 
-- `stoichiometry`: `{component: stoichiometric number}`, negative for a
-  reactant and positive for a product, as in
-  `{"Toluene": -1, "Hydrogen": -1, "Benzene": 1, "Methane": 1}`. A component
-  is a name of the package's component library (case, spaces and punctuation
-  ignored), a component class or an instance.
-- `key`: the reactant the conversion is given for.
-- `conversion`: the fraction of the key that reacts, 0 to 1 (Perry's Chemical
-  Engineers' Handbook, 8th ed., Eq. (7-20), p. 7-7: moles converted per mole
-  fed).
-- `heat_of_reaction_j_mol`: see "The heat of reaction" below.
+### Example: power from a compressed gas
 
-How the reactor works:
-
-- **Mole balance.** Each species changes by its stoichiometric number times
-  the extent of the reaction (Perry's Eq. (4-361), p. 4-35), and the extent
-  is conversion x key flow / |key's stoichiometric number| (Eq. (7-23),
-  p. 7-7), in mol/s. Products that are not in the feed are added to the
-  outlet. A species that is used up leaves the outlet's composition.
-- **Several reactions run in series, in the order given.** The conversion of
-  each one applies to the key the reactions before it have left, or made.
-  So an intermediate does not have to be in the feed: acetylene to ethylene,
-  then ethylene to ethane. For two reactions that share a key, A -> B taking
-  70 % of the feed's A and A -> C taking 20 % of it, give 0.7 and
-  0.2 / (1 - 0.7).
-- **Limiting reactant.** A conversion that needs more of another reactant
-  than the stream has at that point raises `ValueError`. The message names
-  the limiting reactant and the largest conversion it allows. A reaction
-  whose key is not in the stream does not run, with a warning.
-- **Mass balance.** Components carry no formulas, so the unit cannot count
-  atoms. It checks the mass instead: the stoichiometric numbers times the
-  molecular weights must add up to zero. The molecular weights are rounded
-  to three decimals, so a balanced reaction is off by up to 4e-5 of the mass
-  of its reactants (toluene hydrodealkylation 2.1e-5, ammonia synthesis
-  2.9e-5, benzene to cyclohexane 3.6e-5). One missing H2 is 7e-3 for
-  eicosane cracking to two decanes, the smallest slip tried. A `Reaction`
-  off by more than 1e-3 raises `ValueError` and shows both masses. The
-  outlet's mass flow is the sum of its species, so it differs from the
-  inlet's by that rounding; `data["mass_imbalance_kg_s"]` is outlet less
-  inlet.
-- **Energy.** Give exactly one of `temperature` (the outlet temperature; the
-  duty follows) and `duty_w` (the heat added, in W, negative when heat is
-  removed, 0 for an adiabatic reactor; a `HeatFlow` also works; the outlet
-  temperature follows).
-- **Pressure.** The outlet pressure is the inlet's unless `pressure` (outlet
-  pressure) or `pressure_drop` is given. A reactor cannot raise the pressure
-  (`ValueError`).
-- The outlet is flashed at its temperature and pressure and written like a
-  `Heater` outlet: liquid, gas, or `"two-phase"` with `stream.vapor_fraction`.
-- A stream with no flow gets the composition the reactions would give, its
-  outlet state and a duty of zero.
-- `data` has `specification`, `duty_w`, `heat_of_reaction_w` (extents times
-  heats of reaction), `extents` (one per reaction), `conversions` (of every
-  reactant, over all reactions, as a fraction of what the inlet brings),
-  `inlet_molar_flows` and `outlet_molar_flows` (by component),
-  `composition`, `inlet_mass_flow`, `mass_flow`, `mass_imbalance_kg_s`,
-  `inlet_temperature`, `temperature`, `inlet_pressure`, `pressure`,
-  `pressure_drop`, `reference_temperature`, `phase`, `vapor_fraction`,
-  `vapor_molar_flow` and `k_values`.
-
-### The heat of reaction
-
-Components carry no enthalpies of formation, so the heat of reaction is an
-input. **`heat_of_reaction_j_mol` is in J per mole of reaction as written,
-negative for an exothermic reaction, at the reactor's reference temperature,
-with every species in its reference phase.**
-
-- **Per mole of reaction as written** (Perry's p. 4-35, "a mole of
-  reaction"): the heat when the stoichiometric numbers of moles react,
-  products less reactants (Eq. (4-366), p. 4-36; Eq. (7-10), p. 7-6). It is
-  per mole of the key only when the key's number is -1. For
-  N2 + 3 H2 -> 2 NH3 it is the heat of making two moles of ammonia; written
-  with half the numbers, it is half as large.
-- **Reference temperature**: `reference_temperature`, 25 C by default.
-- **Reference phase**: `reference_phase`, `"gas"` by default: every species
-  an ideal gas, which is the state of the "ideal gas enthalpy of formation"
-  of Perry's Table 2-179. `"liquid"` puts every species in the liquid.
-  A dict names the exceptions: `reference_phase={"Water": "liquid"}` for a
-  heat of combustion with liquid water. Perry's p. 7-6: the heat of reaction
-  "depends upon temperature and the phases of the reactants and product".
-
-The duty is the enthalpy the stream gains (Perry's steady-flow balance,
-Eq. (4-150), p. 4-14, with no shaft work). The unit follows this path: the
-moles that react go from the inlet state to the reference state, the
-reaction takes place there, and the moles formed go from the reference
-state to the outlet state. The moles that do not react go straight from the
-inlet state to the outlet state. Each leg is the `FlashDrum` energy balance,
-so a reactor in which nothing reacts is a `Heater`. The module docstring
-derives it.
-
-### Example: a reactor with a toluene recycle
-
-Toluene and hydrogen (20/80, 500 mol/s at 620 C and 35 bar) make benzene and
-methane in an adiabatic reactor that converts 75 % of the toluene it is fed.
-A separator sends the unreacted toluene back at 620 C. The heat of reaction
-is worked out from the ideal gas enthalpies of formation at 298.15 K of
-Perry's 8th ed., Table 2-179 (benzene 82.88, methane -74.52, toluene 50.17,
-hydrogen 0 kJ/mol).
+5 kg/s of nitrogen at 8 bar and 40 C is heated to 200 C and expanded to
+1 bar in a machine of 80 % efficiency.
 
 ```python
-from processpi.components import Hydrogen, Mixture, Toluene
-from processpi.equipment import ComponentSeparator, ConversionReactor, Mixer, Reaction
+from processpi.components import Nitrogen
+from processpi.equipment import Expander, Heater
 from processpi.integration.flowsheet import Flowsheet
 from processpi.streams import MaterialStream
-from processpi.units import MolarFlowRate, Pressure, Temperature
+from processpi.units import MassFlowRate, Pressure, Temperature
 
-t, p = Temperature(620, "C"), Pressure(35, "bar")
-fresh = MaterialStream(
-    "fresh",
-    component=Mixture({Toluene: 0.2, Hydrogen: 0.8}, temperature=t, pressure=p, phase="gas"),
-    temperature=t, pressure=p, molar_flow=MolarFlowRate(500, "mol/s"), phase="gas",
-)
-mixed, effluent = MaterialStream("mixed"), MaterialStream("effluent")
-recycle, product = MaterialStream("recycle"), MaterialStream("product")
+t, p = Temperature(40, "C"), Pressure(8, "bar")
+gas = MaterialStream("gas", component=Nitrogen(temperature=t, pressure=p, phase="gas"),
+                     temperature=t, pressure=p, mass_flow=MassFlowRate(5, "kg/s"), phase="gas")
+hot, exhaust = MaterialStream("hot"), MaterialStream("exhaust")
 
-hda = Reaction(
-    {"Toluene": -1, "Hydrogen": -1, "Benzene": 1, "Methane": 1},   # - reactants, + products
-    key="Toluene", conversion=0.75,
-    heat_of_reaction_j_mol=(82.88 - 74.52 - 50.17 - 0.0) * 1e3,    # -41.81 kJ/mol, 25 C, ideal gases
-)
-mixer = Mixer("M-101")
-reactor = ConversionReactor("R-101", hda, duty_w=0.0)             # adiabatic
-separator = ComponentSeparator(                                    # all the toluene goes back
-    "S-101", {"Toluene": 1.0}, outlet_names=("recycle", "product"),
-    temperature={"recycle": Temperature(620, "C")},
-)
+preheater = Heater("E-101", temperature=Temperature(200, "C"))
+expander = Expander("EX-101", outlet_pressure=Pressure(1, "bar"), efficiency=0.8)
 
-fs = Flowsheet("Toluene hydrodealkylation")
-fs.connect(fresh, mixer, "in1")
-fs.connect(mixed, mixer, "out", reactor, "in")
-fs.connect(effluent, reactor, "out", separator, "in")
-fs.connect(recycle, separator, "recycle", mixer, "in2")
-separator.connect_outlet("product", product)
-report = fs.run()
+fs = Flowsheet("Power recovery")
+fs.connect(gas, preheater, "in")
+fs.connect(hot, preheater, "out", expander, "in")
+expander.connect_outlet("out", exhaust)
+fs.run()
 fs.print_stream_table()
 ```
 
 ```
-Flowsheet: Toluene hydrodealkylation
+Flowsheet: Power recovery
 Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
 -----------------------------------------------------------------------------------------------------------
-fresh         -               M-101:in1       gas        620.00  35.0000      10.02        500  Toluene 0.2000, Hydrogen 0.8000
-mixed         M-101:out       R-101:in        gas        620.00  35.0000     13.091     533.33  Toluene 0.2500, Hydrogen 0.7500
-effluent      R-101:out       S-101:in        gas        729.38  35.0000     13.092     533.33  Toluene 0.0625, Hydrogen 0.5625, Benzene 0.1875, Methane 0.1875
-recycle       S-101:recycle   M-101:in2       gas        620.00  35.0000     3.0713     33.333  Toluene 1.0000
-product       S-101:product   -               gas        729.38  35.0000      10.02        500  Hydrogen 0.6000, Benzene 0.2000, Methane 0.2000
+gas           -               E-101:in        gas         40.00   8.0000          5     178.49  Nitrogen 1.0000
+hot           E-101:out       EX-101:in       gas        200.00   8.0000          5     178.49  Nitrogen 1.0000
+exhaust       EX-101:out      -               gas         31.06   1.0000          5     178.49  Nitrogen 1.0000
 ```
 
-The loop converges in 4 passes (`report["loops"][0]["iterations"]`), with
-`recycle` as the tear stream. At steady state the reactor is fed
-100 / 0.75 = 133.33 mol/s of toluene and converts the 100 mol/s that come in
-fresh:
-
-| `reactor.data` key | Value |
+| `expander.data` key | Value |
 |---|---|
-| `extents` | 100 mol/s |
-| `conversions` | toluene 0.75, hydrogen 0.25 (per pass) |
-| `heat_of_reaction_w` | -4181 kW (100 mol/s x -41.81 kJ/mol) |
-| `duty_w` | 0 |
-| `temperature` | 729.38 C, a rise of 109.4 K |
-| `mass_imbalance_kg_s` | 0.0002 kg/s in 13.09 kg/s |
+| `isentropic_outlet_temperature` | 261.79 K (-11.36 C) |
+| `outlet_temperature` | 304.21 K (31.06 C) |
+| `pressure_ratio` | 8.0 |
+| `heat_capacity_ratio` | 1.3930 (k = Cp/Cv at the inlet) |
+| `isentropic_head_j_kg` | 220523 J/kg |
+| `isentropic_power_output_w` | 1102.6 kW |
+| `shaft_power_output_w` | 882.1 kW |
+| `dew_point_temperature` | 77.24 K (-195.91 C) |
+| `below_dew_point` | `False` |
 
-The 0.2 g/s is the rounding of the molecular weights: toluene 92.138 +
-hydrogen 2.016 = 94.154 g, benzene 78.114 + methane 16.042 = 94.156 g, so
-0.002 g for each of the 100 mol/s that react. The separator takes out
-930.9 kW to cool the recycle to 620 C (`separator.data["duty_w"]`).
+The preheater takes 835.6 kW (`preheater.data["duty_w"]`). Without it the
+same expander gives 583.0 kW and an exhaust at -72.18 C.
+
+### Example: a wet outlet and a separator
+
+100 mol/s of a natural gas (85 % methane, 10 % ethane, 5 % propane, mole)
+at -23.15 C and 20 bar is expanded to 5 bar at 80 % efficiency. The outlet
+is below its dew point, so the expander warns; an adiabatic flash drum
+after it separates the liquid.
+
+```python
+import warnings
+
+from processpi.components import Ethane, Methane, Mixture, Propane
+from processpi.equipment import Expander, FlashDrum
+from processpi.integration.flowsheet import Flowsheet
+from processpi.streams import MaterialStream
+from processpi.units import MolarFlowRate, Pressure, Temperature
+
+t, p = Temperature(-23.15, "C"), Pressure(20, "bar")
+z = {Methane: 0.85, Ethane: 0.10, Propane: 0.05}
+gas = MaterialStream("gas", component=Mixture(z, temperature=t, pressure=p, phase="gas"),
+                     temperature=t, pressure=p, molar_flow=MolarFlowRate(100, "mol/s"), phase="gas")
+cold, vapor, liquid = MaterialStream("cold"), MaterialStream("vapor"), MaterialStream("liquid")
+
+expander = Expander("EX-101", outlet_pressure=Pressure(5, "bar"), efficiency=0.8)
+drum = FlashDrum("V-101", adiabatic=True)             # P: the expander's outlet
+
+fs = Flowsheet("Expander and separator")
+fs.connect(gas, expander, "in")
+fs.connect(cold, expander, "out", drum, "in")
+drum.connect_outlet("vapor", vapor)
+drum.connect_outlet("liquid", liquid)
+with warnings.catch_warnings(record=True) as caught:  # keep the warnings to look at
+    warnings.simplefilter("always")
+    fs.run()
+fs.print_stream_table()
+```
+
+```
+Flowsheet: Expander and separator
+Stream        From            To              Phase        T, C   P, bar       kg/s      mol/s  Composition
+-----------------------------------------------------------------------------------------------------------
+gas           -               EX-101:in       gas        -23.15  20.0000     1.8847        100  Methane 0.8500, Ethane 0.1000, Propane 0.0500
+cold          EX-101:out      V-101:in        gas        -77.81   5.0000     1.8847        100  Methane 0.8500, Ethane 0.1000, Propane 0.0500
+vapor         V-101:vapor     -               gas        -70.06   5.0000     1.8241     98.533  Methane 0.8627, Ethane 0.0985, Propane 0.0388
+liquid        V-101:liquid    -               liquid     -70.06   5.0000   0.060603     1.4666  Ethane 0.1978, Propane 0.8022
+```
+
+The expander's warning:
+
+```
+EX-101: the outlet is taken as gas, but at -77.8146 C it is below its dew point at 5.0 bar (-66.2685 C). Part of it would condense; the power and the outlet temperature are those of a gas that stays dry.
+```
+
+`expander.data["shaft_power_output_w"]` is 197.4 kW. The drum needs no heat
+(`drum.data["duty_w"]` is 0 to within 0.1 W): the heat of the 1.47 % that
+condenses warms the stream from -77.81 C to -70.06 C.
 
 ### How close it is
 
-Methane burnt completely with 100 % excess air, both fed at 25 C, 1 mol/s of
-methane. The heat of reaction, -802.618 kJ/mol with the water as a gas, is
-from Perry's Table 2-179 (the table gives the same number as the net
-enthalpy of combustion of methane). The independent numbers are the ideal
-gas enthalpies of the JANAF tables as printed in Perry's Table 2-180,
-p. 2-201, and the ideal gas heat capacities of CoolProp 8.0.
+The unit is an ideal gas. Perry's Fig. 4-1, p. 4-7, shows where that is a
+reasonable approximation (the region where the compressibility factor lies
+between 0.98 and 1.02). Against CoolProp's equations of state (real gas,
+the same efficiency of 0.8, power for the same mass flow):
 
-| Case | `ConversionReactor` | JANAF | CoolProp | Difference |
-|---|---|---|---|---|
-| adiabatic (`duty_w=0`) | 1480.71 K | 1480.58 K | 1480.59 K | 0.12 K in a rise of 1182 K |
-| outlet at 500 K | -679.31 kW | -679.35 kW | -679.35 kW | 0.006 % |
-| outlet at 1000 K | -348.93 kW | -348.85 kW | -348.84 kW | 0.02 % |
-
-The toluene reaction of the example, 100 mol/s of toluene with 400 mol/s of
-hydrogen fed at 500 K, 75 % converted, against CoolProp's ideal gas heat
-capacities:
-
-| Case | `ConversionReactor` | CoolProp | Difference |
+| Case | This unit | CoolProp | Power |
 |---|---|---|---|
-| adiabatic | 615.45 K | 614.78 K | 0.67 K, 0.6 % of the rise |
-| outlet at 500 K | -3375.9 kW | -3361.0 kW | 0.44 % |
+| nitrogen, 300 K, 4 to 1 bar | T2 221.54 K, 81.55 kJ/kg | 221.24 K, 81.38 kJ/kg | 0.20 % high |
+| methane, 300 K, 4 to 1 bar | T2 232.13 K, 146.80 kJ/kg | 231.55 K, 145.79 kJ/kg | 0.70 % high |
+| methane, 300 K, 40 to 10 bar | T2 232.13 K, 146.80 kJ/kg | 226.07 K, 136.43 kJ/kg | 7.6 % high |
+| methane, -50 C, 60 to 20 bar | T2 180.58 K, 88.99 kJ/kg | 167.95 K, 59.70 kJ/kg | 49 % high |
+| the natural gas above, 20 to 5 bar | 197.4 kW, 1.47 % liquid at -70.06 C | 183.6 kW, 2.46 % liquid at -73.47 C | 7.5 % high |
 
-The differences are those between the components' heat capacity correlations
-and the reference data. The energy balance integrates each heat capacity
-with Simpson's rule on 8 intervals; over the span from 25 C to a hot
-reactor that adds up to 2e-5 of the sensible heat.
+Against CoolProp's ideal-gas heat capacities alone the unit's isentropic
+work is within 0.01 % in all the pure-gas rows, so the differences are the
+real-gas ones. The fourth row is the worked example of the GPSA Engineering
+Data Book, 12th ed. (SI), Fig. 13-71, p. 13-50, which reads the enthalpies
+from a chart: 64 kJ/kg and 842 kW for its 13.16 kg/s, where this unit gives
+1171 kW. The inlet there has a compressibility factor of 0.68. So the unit
+is for low and moderate pressures; it overstates the power of a
+high-pressure turboexpander.
 
-Limits:
-
-- The energy balance changes a species' phase at the temperature it ends at
-  (see "How close it is" under `Heater`). With gas streams and gas reference
-  phases no heat of vaporisation enters, and the tables above apply. A
-  liquid that leaves as a hot gas in one step is where it shows: liquid
-  toluene at 25 C, 40 % of it reacting to benzene and p-xylene, out at 500 K
-  takes 6457 kW per 100 mol/s here and 6584 kW when two `Heater`s vaporise
-  and superheat the feed first (1.9 % low). Vaporise the feed before the
-  reactor. Give the heat of reaction with each species in the phase it
-  leaves in.
-- A species that starts as a liquid, in the inlet or in its reference phase,
-  cannot leave above its critical temperature (`ValueError`).
-- One reference temperature and one set of reference phases serve all the
-  reactions of a reactor.
-- The reactions are irreversible steps with given conversions: no
-  equilibrium limit, no kinetics, no reactor volume. Flame temperatures have
-  no dissociation.
-- The temperatures are not checked against the range of the property
-  correlations, and there is no solid phase.
+It is not a steam turbine model either. Steam usually leaves a turbine wet:
+from 250 C and 10 bar to 1 bar the unit's power is within 0.5 % of the steam
+tables, but it reports a dry outlet at 72.00 C (with the warning) where the
+real one is wet steam at 99.61 C.
 
 ## Recycle loops
 

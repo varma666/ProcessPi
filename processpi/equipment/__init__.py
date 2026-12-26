@@ -11,6 +11,7 @@ from .flash import FlashDrum
 from .heater import Heater
 from .separator import ComponentSeparator
 from .pressure_change import Compressor, Pump
+from .expander import Expander
 from .pipe_segment import PipeSegment
 from .reactor import ConversionReactor, Reaction
 
@@ -42,6 +43,7 @@ __all__ = [
     "ComponentSeparator",
     "Pump",
     "Compressor",
+    "Expander",
     "PipeSegment",
     "ConversionReactor",
     "Reaction",

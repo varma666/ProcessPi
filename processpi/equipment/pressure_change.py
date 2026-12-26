@@ -101,6 +101,64 @@ def _simpson(f: Callable[[float], float], a: float, b: float) -> float:
     return s * h / 3.0
 
 
+def _newton(name: str, f: Callable[[float], float], dfdt: Callable[[float], float], t: float,
+            accept_below: Optional[float] = None) -> float:
+    """
+    Newton's method on a function that rises with temperature, to a step
+    below 1e-9 K.
+
+    The functions solved here integrate a heat capacity that is evaluated
+    through ``Temperature``, which keeps 1e-4 K, so they are very fine
+    staircases and the iteration can end up stepping back and forth across a
+    riser without ever taking a step below 1e-9 K. With ``accept_below``, an
+    iteration that has not stopped after 50 steps is accepted when its last
+    step is smaller than that many kelvins; without it, it is an error.
+    """
+    step = 0.0
+    for _ in range(50):
+        step = f(t) / dfdt(t)
+        t -= step
+        if abs(step) < 1e-9:
+            return t
+    if accept_below is not None and abs(step) < accept_below:
+        return t
+    raise RuntimeError(f"{name}: the outlet temperature did not converge.")
+
+
+def _without_ideal_gas_cp(species) -> list:
+    """Names of the species that have no ideal-gas heat capacity data."""
+    return [cls.name for cls in species if not (
+        getattr(cls, "_ideal_gas_heat_capacity_constants", None)
+        or getattr(cls, "_ideal_gas_heat_capacity_polynomial", None))]
+
+
+def _ideal_gas_cp(species, pressure: Pressure) -> Callable[[float], float]:
+    """cp(T), J/kg-K, of the gas with the species' ideal-gas heat capacities; it depends on temperature only."""
+    def cp(t: float) -> float:
+        return _state(species, Temperature(t, "K"), pressure, "gas").specific_heat().to("J/kgK").value
+    return cp
+
+
+def _isentropic_change(solve: Callable, cp: Callable[[float], float], cp1: float, r: float,
+                       t1: float, ratio: float):
+    """
+    (T2s in K, enthalpy change in J/kg) of an ideal gas taken isentropically
+    from t1 through the pressure ratio P2/P1 (above 1: compression, below 1:
+    expansion): integral(Cp/T dT, T1, T2s) = R ln(P2/P1). Starts from the
+    constant-Cp answer (Perry's Eq. (10-76) with k at the inlet, cp1 = cp(t1)),
+    then ``solve`` (Newton).
+    """
+    t2s = solve(lambda t: _simpson(lambda x: cp(x) / x, t1, t) - r * log(ratio),
+                lambda t: cp(t) / t, t1 * ratio ** (r / cp1))
+    return t2s, _simpson(cp, t1, t2s)
+
+
+def _temperature_at_enthalpy(solve: Callable, cp: Callable[[float], float], t1: float, dh: float,
+                             guess: float) -> float:
+    """T2 in K where integral(Cp dT, T1, T2) = dh (J/kg), from ``guess``."""
+    return solve(lambda t: _simpson(cp, t1, t) - dh, cp, guess)
+
+
 def _inlet(unit: Equipment):
     inlet = unit.inlets["in"]
     if inlet is None:
@@ -279,9 +337,7 @@ class Compressor(Equipment):
             )
         if phase != "gas":
             raise ValueError(f"{self.name}: stream '{inlet.name}' is {phase}; a compressor takes a single-phase gas.")
-        missing = [cls.name for cls in species if not (
-            getattr(cls, "_ideal_gas_heat_capacity_constants", None)
-            or getattr(cls, "_ideal_gas_heat_capacity_polynomial", None))]
+        missing = _without_ideal_gas_cp(species)
         if missing:
             raise ValueError(
                 f"{self.name}: {', '.join(missing)} has no ideal-gas heat capacity data, "
@@ -307,20 +363,14 @@ class Compressor(Equipment):
         mw = float(inlet.component.molecular_weight)
         r = R_UNIVERSAL * 1000.0 / mw              # J/kg-K
 
-        def cp(t: float) -> float:
-            # Ideal-gas Cp, J/kg-K; it depends on temperature only.
-            return _state(species, Temperature(t, "K"), inlet.pressure, "gas").specific_heat().to("J/kgK").value
-
+        cp = _ideal_gas_cp(species, inlet.pressure)
         cp1 = cp(t1)
         k = cp1 / (cp1 - r)
 
-        # Isentropic: integral(Cp/T dT, T1, T2s) = R ln(P2/P1). Start from the
-        # constant-Cp answer (Eq. (10-76) with k at the inlet), then Newton.
-        t2s = self._solve(lambda t: _simpson(lambda x: cp(x) / x, t1, t) - r * log(ratio),
-                          lambda t: cp(t) / t, t1 * ratio ** (r / cp1))
-        dh_s = _simpson(cp, t1, t2s)               # J/kg
+        # Isentropic: integral(Cp/T dT, T1, T2s) = R ln(P2/P1).
+        t2s, dh_s = _isentropic_change(self._solve, cp, cp1, r, t1, ratio)     # K, J/kg
         dh = dh_s / eta                            # Eq. (4-167)
-        t2 = self._solve(lambda t: _simpson(cp, t1, t) - dh, cp, t1 + (t2s - t1) / eta)
+        t2 = _temperature_at_enthalpy(self._solve, cp, t1, dh, t1 + (t2s - t1) / eta)
 
         temperature = Temperature(t2, "K")
         pressure = _outlet_pressure(p2, inlet.pressure)
@@ -345,25 +395,11 @@ class Compressor(Equipment):
 
     def _solve(self, f: Callable[[float], float], dfdt: Callable[[float], float], t: float) -> float:
         """
-        Newton's method on a function that rises with temperature.
-
-        The heat capacity is evaluated through ``Temperature``, which keeps
-        1e-4 K, so the function is a very fine staircase and not a smooth
-        curve. Where a riser of the staircase straddles the root, the
-        iteration steps back and forth across it (by about 5e-6 K) and never
-        takes a step below 1e-9 K. Such an iteration has found the root as
-        closely as the function defines it, so it is accepted when its last
-        step is below the 1e-4 K the function resolves.
+        Newton's method on a function that rises with temperature; an
+        iteration that ends up stepping across a riser of the heat capacity
+        staircase is accepted (see ``_newton``).
         """
-        step = 0.0
-        for _ in range(50):
-            step = f(t) / dfdt(t)
-            t -= step
-            if abs(step) < 1e-9:
-                return t
-        if abs(step) < _TEMPERATURE_RESOLUTION_K:
-            return t
-        raise RuntimeError(f"{self.name}: the outlet temperature did not converge.")
+        return _newton(self.name, f, dfdt, t, accept_below=_TEMPERATURE_RESOLUTION_K)
 
     def _check_phase(self, species, temperature: Temperature, pressure: Pressure) -> None:
         """Warn when the compressed gas would not be all gas at its own state."""
