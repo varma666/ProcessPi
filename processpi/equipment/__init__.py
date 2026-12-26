@@ -9,6 +9,7 @@ from .mixing import Mixer, Splitter
 from .valve import Valve
 from .flash import FlashDrum
 from .heater import Heater
+from .separator import ComponentSeparator
 from .pressure_change import Compressor, Pump
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "Valve",
     "FlashDrum",
     "Heater",
+    "ComponentSeparator",
     "Pump",
     "Compressor",
 ]
