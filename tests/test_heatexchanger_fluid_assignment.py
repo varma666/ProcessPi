@@ -264,10 +264,26 @@ def test_scoring_hot_in_tubes_gives_the_master_numbers_on_the_bell_path():
     # Bell U to within 1% of the 575 W/m2K the area is sized at, so the design
     # now settles on its first pass: from U 553.1015027684888,
     # h_shell 848.8695698879369 and shell_dp 21497.523265606316.
-    assert _value(data["U_calculated"]) == pytest.approx(579.5056297225701, rel=1e-12)
-    assert _value(data["h_shell"]) == pytest.approx(911.5170607401093, rel=1e-12)
-    assert _value(data["shell_dp"]) == pytest.approx(20631.570299418847, rel=1e-12)
+    # That first pass sizes 404 tubes for 4 passes and moves to 8 passes, which
+    # 404 does not divide into: 408 tubes. The count was rounded only after
+    # the velocity check, so the pass went on with the numbers of 404 tubes
+    # (tube velocity 1.1260544698457537 = 1.1150147201413836 x 408 / 404,
+    # shell 0.6482636726352902 m, shell velocity 0.5768603516582448,
+    # h_tube 6652.396219232831). It is now rounded inside the check: from
+    # U 579.5056297225701, h_shell 911.5170607401093 and
+    # shell_dp 20631.570299418847.
+    assert _value(data["U_calculated"]) == pytest.approx(571.5605743301945, rel=1e-12)
+    assert _value(data["h_shell"]) == pytest.approx(893.138875476232, rel=1e-12)
+    assert _value(data["shell_dp"]) == pytest.approx(20431.977410456795, rel=1e-12)
     assert len(data["convergence_history"]) == 1
+    # The Kern design of the same streams ends on the same 408 tubes in 8
+    # passes, on a later pass that has nothing to round. The tube side and the
+    # shell velocity of a geometry do not depend on the shell-side method, so
+    # they are the Kern design's numbers.
+    assert data["tube_passes"] == 8
+    for key in ("tube_count", "Area", "h_tube", "tube_velocity", "shell_velocity", "re_shell"):
+        assert _value(data[key]) == pytest.approx(
+            _SINCE_MASTER_WATER_HEATS_BENZENE_KERN[key], rel=1e-12), key
     phi_t, phi_s = _sieder_tate(data, Water, Benzene)
     assert phi_s == pytest.approx(1.0521, abs=1e-4)
     assert data["viscosity_correction"]["shell"]["phi"] == pytest.approx(phi_s, rel=1e-9)

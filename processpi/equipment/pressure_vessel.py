@@ -13,7 +13,8 @@ The module supports:
   the design temperature.
 - Cylindrical and spherical shell sizing.
 - Preliminary 2:1 ellipsoidal, hemispherical and flat-head sizing.
-- Volume and volume-check calculations.
+- Volume and volume-check calculations, and the liquid volume at a level
+  for horizontal, vertical and spherical vessels with their heads.
 - Nozzle / manhole storage.
 - Hydrotest pressure, UG-99(b) with the stress ratio for ASME.
 - Maximum allowable working pressure (MAWP) of the thickness provided: the
@@ -931,6 +932,14 @@ class PressureVesselResults:
                 else ""
             ),
             f"Internal volume     : {fmt('internal_volume', 'm3')}",
+        ]
+        if d.get("liquid_volume") is not None:
+            lines.append(
+                f"Liquid volume       : {fmt('liquid_volume', 'm3')}"
+                f" at a level of {fmt('liquid_level', 'm')}"
+                f" ({100.0 * d['liquid_fill_fraction']:.4g}% full)"
+            )
+        lines += [
             f"Estimated weight    : {d.get('estimated_weight_kg', 0.0):.0f} kg",
         ]
         validity = d.get("ug27_validity")
@@ -1205,6 +1214,13 @@ class PressureVessel(CalculationBase):
         if density <= 0.0:
             raise ValueError(
                 "material_density must be greater than zero."
+            )
+
+        if inputs.get("liquid_level") is not None:
+            # Range and datum of the liquid level, checked now.
+            self.volume(
+                inputs["liquid_level"],
+                inputs.get("liquid_level_datum", "bottom"),
             )
 
     # ------------------------------------------------------------------------
@@ -2386,6 +2402,136 @@ class PressureVessel(CalculationBase):
             * radius_m ** 3
         )
 
+    def _head_geometry(
+        self,
+        radius_m: float,
+        head_type: str,
+    ) -> Dict[str, Any]:
+        """
+        Inside shape of one head, as the thickness formulas assume it.
+
+        ``depth`` is the distance from the tangent line to the apex:
+
+        - flat: 0
+        - hemispherical: R
+        - 2:1 ellipsoidal: R / 2
+        - conical (half apex angle a): R / tan(a)
+        - torispherical (crown radius L, knuckle radius r = 0.06 L and
+          cap half angle b from `_torispherical_geometry`): the crown is
+          L (1 - cos b) deep (``crown_depth``) and the knuckle adds
+          r cos b (``knuckle_depth``), so depth = L - (L - r) cos b.
+        """
+        normalized = {
+            "2:1_ellipsoidal": "ellipsoidal",
+            "2:1 ellipsoidal": "ellipsoidal",
+            "elliptical": "ellipsoidal",
+            "hemisphere": "hemispherical",
+            "flat_head": "flat",
+        }.get(
+            str(head_type).strip().lower(),
+            str(head_type).strip().lower(),
+        )
+
+        geometry: Dict[str, Any] = {"type": normalized}
+
+        if normalized == "flat":
+            geometry["depth"] = 0.0
+        elif normalized == "hemispherical":
+            geometry["depth"] = radius_m
+        elif normalized == "conical":
+            alpha = radians(
+                _cone_half_angle_degrees(self.inputs.get("cone_half_angle"))
+            )
+            geometry["tan_alpha"] = tan(alpha)
+            geometry["depth"] = radius_m / tan(alpha)
+        elif normalized == "torispherical":
+            shape = self._torispherical_geometry(radius_m)
+            crown_m = shape["crown_radius"]
+            knuckle_m = shape["knuckle_radius"]
+            beta = shape["beta"]
+            geometry["crown_radius"] = crown_m
+            geometry["knuckle_radius"] = knuckle_m
+            geometry["crown_depth"] = crown_m * (1.0 - cos(beta))
+            geometry["knuckle_depth"] = knuckle_m * cos(beta)
+            geometry["depth"] = (
+                geometry["crown_depth"] + geometry["knuckle_depth"]
+            )
+        else:
+            # 2:1 ellipsoidal, the default head.
+            geometry["type"] = "ellipsoidal"
+            geometry["depth"] = radius_m / 2.0
+
+        return geometry
+
+    def _head_volume_from_apex(
+        self,
+        radius_m: float,
+        head_type: str,
+        distance_m: float,
+    ) -> float:
+        """
+        Volume of ONE head between its apex and a plane perpendicular to
+        the vessel axis, a distance ``u`` from the apex (0 <= u <= depth).
+
+        This is the liquid in the bottom head of a vertical vessel filled
+        to a height u. Each is pi Int r(u)^2 du over the head's meridian:
+
+        - hemispherical (a spherical cap):  pi u^2 (3 R - u) / 3
+        - 2:1 ellipsoidal (depth c = R/2):  r^2 = R^2 (2 c u - u^2) / c^2,
+          so V = pi R^2 u^2 (3 c - u) / (3 c^2)
+        - conical (half apex angle a):      r = u tan(a),
+          so V = pi tan(a)^2 u^3 / 3
+        - torispherical: in the crown (u up to L (1 - cos b)) the cap of a
+          sphere of radius L, pi u^2 (3 L - u) / 3; above it the full
+          crown cap plus the knuckle between the plane and the crown,
+          from `_knuckle_volume`
+        - flat: no depth, 0
+
+        At u = depth this is the whole head.
+        """
+        geometry = self._head_geometry(radius_m, head_type)
+        kind = geometry["type"]
+        depth = geometry["depth"]
+        u = min(max(distance_m, 0.0), depth)
+
+        if kind == "flat":
+            return 0.0
+
+        if kind == "hemispherical":
+            return pi * u ** 2 * (3.0 * radius_m - u) / 3.0
+
+        if kind == "conical":
+            return pi * geometry["tan_alpha"] ** 2 * u ** 3 / 3.0
+
+        if kind == "torispherical":
+            crown_m = geometry["crown_radius"]
+            crown_depth = geometry["crown_depth"]
+
+            if u <= crown_depth:
+                return pi * u ** 2 * (3.0 * crown_m - u) / 3.0
+
+            knuckle_m = geometry["knuckle_radius"]
+
+            return (
+                pi * crown_depth ** 2 * (3.0 * crown_m - crown_depth) / 3.0
+                + self._knuckle_volume(
+                    radius_m,
+                    knuckle_m,
+                    geometry["knuckle_depth"],
+                )
+                - self._knuckle_volume(
+                    radius_m,
+                    knuckle_m,
+                    depth - u,
+                )
+            )
+
+        # 2:1 ellipsoidal
+        return (
+            pi * radius_m ** 2 * u ** 2 * (3.0 * depth - u)
+            / (3.0 * depth ** 2)
+        )
+
     def _head_surface_area(
         self,
         radius_m: float,
@@ -2515,18 +2661,330 @@ class PressureVessel(CalculationBase):
             + total_head_volume
         )
 
+    @staticmethod
+    def _circle_area_below(
+        radius_m: float,
+        depth_m: float,
+    ) -> float:
+        """
+        Area of a circle of radius r under a chord a depth h above its
+        lowest point (0 <= h <= 2 r), the wetted cross-section of a
+        horizontal cylinder.
+
+        The chord is (r - h) from the centre and half of it is
+        sqrt(r^2 - (r - h)^2). The sector over it has the half angle
+        acos((r - h) / r), so its area is r^2 acos((r - h) / r), and the
+        triangle between the chord and the centre is
+        (r - h) sqrt(r^2 - (r - h)^2). The area under the chord is the
+        sector less the triangle:
+
+            A = r^2 acos((r - h) / r) - (r - h) sqrt(2 r h - h^2)
+
+        For h > r the triangle term changes sign and the same expression
+        holds.
+        """
+        if radius_m <= 0.0 or depth_m <= 0.0:
+            return 0.0
+
+        if depth_m >= 2.0 * radius_m:
+            return pi * radius_m ** 2
+
+        offset = radius_m - depth_m
+
+        return (
+            radius_m ** 2 * acos(offset / radius_m)
+            - offset * sqrt(max(0.0, radius_m ** 2 - offset ** 2))
+        )
+
+    def _torispherical_radius_at(
+        self,
+        radius_m: float,
+        geometry: Dict[str, Any],
+        distance_m: float,
+    ) -> float:
+        """
+        Inside radius of a torispherical head a distance x from the tangent
+        line: the knuckle arc (R - r) + sqrt(r^2 - x^2) up to r cos b, then
+        the crown sphere sqrt(L^2 - (x + L - depth)^2), whose centre is
+        (L - depth) behind the tangent line.
+        """
+        knuckle_m = geometry["knuckle_radius"]
+
+        if distance_m <= geometry["knuckle_depth"]:
+            return (
+                radius_m
+                - knuckle_m
+                + sqrt(max(0.0, knuckle_m ** 2 - distance_m ** 2))
+            )
+
+        crown_m = geometry["crown_radius"]
+
+        return sqrt(
+            max(
+                0.0,
+                crown_m ** 2
+                - (distance_m + crown_m - geometry["depth"]) ** 2,
+            )
+        )
+
+    def _horizontal_head_minor_volume(
+        self,
+        radius_m: float,
+        head_type: str,
+        offset_m: float,
+    ) -> float:
+        """
+        Volume of ONE head of a horizontal vessel on one side of a
+        horizontal plane a distance ``a`` from the vessel axis
+        (0 <= a <= R): the smaller part, which is the liquid when the
+        level is below the axis.
+
+        Slicing the head across the axis, a slice of radius p holds the
+        circular segment S(p) = p^2 acos(a / p) - a sqrt(p^2 - a^2) where
+        p > a, and nothing where p <= a.
+
+        - hemispherical: half the cap of height (R - a) of a sphere,
+          pi (R - a)^2 (2 R + a) / 6
+        - 2:1 ellipsoidal: the hemisphere squeezed along the axis by
+          (R/2) / R. That keeps horizontal planes horizontal and halves
+          every volume, so pi (R - a)^2 (2 R + a) / 12
+        - conical (length H = R / tan(alpha)): p falls linearly from R to
+          0, so dx = (H / R) dp and
+
+              V = (H / R) Int_a^R S(p) dp
+
+          With s = sqrt(R^2 - a^2):
+              Int_a^R p^2 acos(a/p) dp
+                  = (R^3 / 3) acos(a/R) - (a / 3) Int_a^R p^2 / sqrt(p^2 - a^2) dp
+                  (by parts; d/dp acos(a/p) = a / (p sqrt(p^2 - a^2)))
+              Int_a^R p^2 / sqrt(p^2 - a^2) dp = R s / 2 + (a^2 / 2) ln((R + s) / a)
+              Int_a^R a sqrt(p^2 - a^2) dp     = a R s / 2 - (a^3 / 2) ln((R + s) / a)
+          which add up to
+
+              V = (H / R) [ (R^3 / 3) acos(a / R) - (2 / 3) a R s
+                            + (a^3 / 3) ln((R + s) / a) ]
+
+        - torispherical: the knuckle has no closed form here, so S is
+          integrated numerically along the axis over the exact profile
+          (`_torispherical_radius_at`), by Simpson's rule with 400
+          intervals a piece. The piece that ends where p = a uses
+          x = x_a - (x_a - x_0) q^2, which removes the square-root start
+          of S there. This is the only numerical result in the volume.
+          Tolerance: for a 2 m by 6 m vessel the liquid volume was within
+          1e-11 (relative) of a 400,001 point integration of the same
+          slices, at 14 levels and three crown radii; the tests hold it
+          to 2e-6 against an independent two-dimensional integration.
+        - flat: 0
+        """
+        geometry = self._head_geometry(radius_m, head_type)
+        kind = geometry["type"]
+        a = min(max(offset_m, 0.0), radius_m)
+
+        if kind == "flat" or a >= radius_m:
+            return 0.0
+
+        if kind == "hemispherical":
+            return pi * (radius_m - a) ** 2 * (2.0 * radius_m + a) / 6.0
+
+        if kind == "ellipsoidal":
+            return pi * (radius_m - a) ** 2 * (2.0 * radius_m + a) / 12.0
+
+        if kind == "conical":
+            s = sqrt(max(0.0, radius_m ** 2 - a ** 2))
+            log_term = (
+                a ** 3 / 3.0 * log((radius_m + s) / a)
+                if a > 0.0
+                else 0.0
+            )
+
+            return geometry["depth"] / radius_m * (
+                radius_m ** 3 / 3.0 * acos(a / radius_m)
+                - 2.0 / 3.0 * a * radius_m * s
+                + log_term
+            )
+
+        # Torispherical: where the head radius has fallen to a.
+        knuckle_m = geometry["knuckle_radius"]
+        crown_m = geometry["crown_radius"]
+        knuckle_depth = geometry["knuckle_depth"]
+        junction_radius = self._torispherical_radius_at(
+            radius_m,
+            geometry,
+            knuckle_depth,
+        )
+
+        if a >= junction_radius:
+            reach = sqrt(
+                max(0.0, knuckle_m ** 2 - (a - radius_m + knuckle_m) ** 2)
+            )
+        else:
+            reach = (
+                sqrt(crown_m ** 2 - a ** 2)
+                - (crown_m - geometry["depth"])
+            )
+
+        def segment(distance_m: float) -> float:
+            p = self._torispherical_radius_at(radius_m, geometry, distance_m)
+
+            if p <= a:
+                return 0.0
+
+            return (
+                p ** 2 * acos(a / p)
+                - a * sqrt(max(0.0, p ** 2 - a ** 2))
+            )
+
+        intervals = 400
+        total = 0.0
+
+        if reach > knuckle_depth:
+            # Smooth piece over the knuckle.
+            step = knuckle_depth / intervals
+            total += step / 3.0 * sum(
+                (1 if i in (0, intervals) else 4 if i % 2 else 2)
+                * segment(i * step)
+                for i in range(intervals + 1)
+            )
+            start = knuckle_depth
+        else:
+            start = 0.0
+
+        # Last piece, ending where the head radius equals a.
+        span = reach - start
+        step = 1.0 / intervals
+        total += step / 3.0 * sum(
+            (1 if i in (0, intervals) else 4 if i % 2 else 2)
+            * segment(reach - span * (i * step) ** 2)
+            * 2.0 * span * (i * step)
+            for i in range(intervals + 1)
+        )
+
+        return total
+
+    def _horizontal_liquid_volume(
+        self,
+        radius_m: float,
+        length_m: float,
+        head_type: str,
+        level_m: float,
+    ) -> float:
+        """
+        Liquid in a horizontal vessel to a depth h above the bottom of the
+        shell: the circular segment times the straight length, plus both
+        heads. Below the axis each head holds its minor part
+        (`_horizontal_head_minor_volume`); above the axis it holds the
+        whole head less the minor part on the vapour side, so a half-full
+        vessel holds exactly half.
+        """
+        cylinder = self._circle_area_below(radius_m, level_m) * length_m
+
+        minor = self._horizontal_head_minor_volume(
+            radius_m,
+            head_type,
+            abs(radius_m - level_m),
+        )
+
+        if level_m <= radius_m:
+            heads = 2.0 * minor
+        else:
+            heads = self._head_volume(radius_m, head_type) - 2.0 * minor
+
+        return cylinder + heads
+
+    def _vertical_liquid_volume(
+        self,
+        radius_m: float,
+        length_m: float,
+        head_type: str,
+        level_m: float,
+    ) -> float:
+        """
+        Liquid in a vertical vessel to a height z above the lowest point of
+        the bottom head: the bottom head up to z (`_head_volume_from_apex`),
+        then the cylinder pi R^2 (z - depth), then the top head, which is
+        the whole head less the part between the liquid and its apex.
+        """
+        depth = self._head_geometry(radius_m, head_type)["depth"]
+        one_head = self._head_volume_from_apex(radius_m, head_type, depth)
+
+        if level_m <= depth:
+            return self._head_volume_from_apex(radius_m, head_type, level_m)
+
+        if level_m <= depth + length_m:
+            return one_head + pi * radius_m ** 2 * (level_m - depth)
+
+        empty_above = 2.0 * depth + length_m - level_m
+
+        return (
+            one_head
+            + pi * radius_m ** 2 * length_m
+            + one_head
+            - self._head_volume_from_apex(radius_m, head_type, empty_above)
+        )
+
+    def internal_height(self) -> Length:
+        """
+        Inside height the liquid level can reach: the diameter of a
+        horizontal or spherical vessel, and for a vertical vessel the
+        straight length plus the depth of both heads.
+        """
+        diameter_m = _value(
+            self.inputs.get(
+                "diameter",
+                self.inputs.get("inside_diameter"),
+            ),
+            "diameter",
+            "m",
+        )
+
+        if self.vessel_type != "vertical":
+            return Length(diameter_m, "m")
+
+        length_m = _value(
+            self.inputs.get(
+                "length",
+                self.inputs.get("tangent_to_tangent_length"),
+            ),
+            "length",
+            "m",
+        )
+
+        return Length(
+            length_m
+            + 2.0 * self._head_geometry(
+                diameter_m / 2.0,
+                self.head_type,
+            )["depth"],
+            "m",
+        )
+
     def volume(
         self,
         liquid_level: Any = None,
+        datum: str = "bottom",
     ) -> Volume:
         """
-        Return preliminary internal vessel volume.
+        Internal volume of the vessel, or of the liquid up to a level.
 
-        For cylindrical vessels the supplied length is treated as the straight
-        cylindrical length and the two heads are added.
+        For cylindrical vessels the supplied length is the straight
+        (tangent to tangent) length and the two heads are added, each from
+        its geometry (`_head_geometry`).
 
-        If liquid_level is supplied, a simple cylindrical-segment fraction is
-        applied to the complete vessel volume for preliminary use.
+        ``liquid_level`` is measured from the lowest inside point:
+
+        - horizontal vessel: from the bottom of the shell, 0 to the
+          diameter (`_horizontal_liquid_volume`)
+        - vertical vessel: from the bottom of the bottom head, 0 to the
+          straight length plus both head depths
+          (`_vertical_liquid_volume`). With ``datum="tangent"`` it is
+          measured from the bottom tangent line instead, and the bottom
+          head is full.
+        - spherical vessel: from the bottom, the spherical cap
+          pi h^2 (3 R - h) / 3
+
+        `internal_height()` gives the highest level. Every part is exact
+        geometry in closed form, except the heads of a horizontal vessel
+        with torispherical heads, which are integrated numerically.
         """
 
         diameter_m = _value(
@@ -2541,6 +2999,7 @@ class PressureVessel(CalculationBase):
         radius = diameter_m / 2.0
 
         if self.vessel_type == "spherical":
+            length_m = 0.0
             full_volume = (
                 4.0
                 / 3.0
@@ -2563,6 +3022,22 @@ class PressureVessel(CalculationBase):
                 self.head_type,
             )
 
+        datum_key = str(datum).strip().lower().replace(" ", "_")
+
+        if datum_key in ("tangent_line", "bottom_tangent", "bottom_tangent_line"):
+            datum_key = "tangent"
+
+        if datum_key not in ("bottom", "tangent"):
+            raise ValueError(
+                "datum must be 'bottom' or 'tangent'."
+            )
+
+        if datum_key == "tangent" and self.vessel_type != "vertical":
+            raise ValueError(
+                "datum='tangent' is for vertical vessels. The level of a "
+                "horizontal or spherical vessel is measured from its bottom."
+            )
+
         if liquid_level is None:
             return Volume(
                 full_volume,
@@ -2575,37 +3050,53 @@ class PressureVessel(CalculationBase):
             "m",
         )
 
-        if not 0.0 <= level <= diameter_m:
+        if self.vessel_type == "vertical" and datum_key == "tangent":
+            level += self._head_geometry(radius, self.head_type)["depth"]
+
+        maximum = _value(
+            self.internal_height(),
+            "internal height",
+            "m",
+        )
+
+        tolerance = 1.0e-9 * maximum
+
+        if not -tolerance <= level <= maximum + tolerance:
+            if self.vessel_type == "vertical":
+                raise ValueError(
+                    "liquid_level must be between zero and the inside "
+                    f"height of the vessel, {maximum:.6g} m above the "
+                    "bottom of the bottom head (see internal_height())."
+                )
             raise ValueError(
                 "liquid_level must be between zero and vessel diameter."
             )
 
-        if self.vessel_type == "spherical":
-            h = level
-            fraction = (
-                pi * h ** 2 * (3.0 * radius - h) / 3.0
-            ) / full_volume
+        level = min(max(level, 0.0), maximum)
 
-        else:
-            segment = (
-                radius ** 2
-                * acos((radius - level) / radius)
-                - (radius - level)
-                * sqrt(
-                    max(
-                        0.0,
-                        2.0 * radius * level - level ** 2,
-                    )
-                )
+        if level >= maximum:
+            liquid_volume = full_volume
+        elif self.vessel_type == "spherical":
+            liquid_volume = (
+                pi * level ** 2 * (3.0 * radius - level) / 3.0
             )
-
-            fraction = (
-                segment
-                / (pi * radius ** 2)
+        elif self.vessel_type == "vertical":
+            liquid_volume = self._vertical_liquid_volume(
+                radius,
+                length_m,
+                self.head_type,
+                level,
+            )
+        else:
+            liquid_volume = self._horizontal_liquid_volume(
+                radius,
+                length_m,
+                self.head_type,
+                level,
             )
 
         return Volume(
-            full_volume * fraction,
+            liquid_volume,
             "m3",
         )
 
@@ -2804,6 +3295,33 @@ class PressureVessel(CalculationBase):
         )
 
         internal_volume = self.volume()
+
+        liquid_level_input = self.inputs.get("liquid_level")
+        liquid_level_datum = self.inputs.get("liquid_level_datum", "bottom")
+
+        if liquid_level_input is None:
+            liquid_level = None
+            liquid_volume = None
+            liquid_fill_fraction = None
+        else:
+            liquid_level = Length(
+                _value(
+                    liquid_level_input,
+                    "liquid_level",
+                    "m",
+                ),
+                "m",
+            )
+
+            liquid_volume = self.volume(
+                liquid_level,
+                liquid_level_datum,
+            )
+
+            liquid_fill_fraction = (
+                _value(liquid_volume, "liquid volume", "m3")
+                / _value(internal_volume, "internal volume", "m3")
+            )
 
         specified_volume_input = self.inputs.get(
             "volume",
@@ -3118,6 +3636,16 @@ class PressureVessel(CalculationBase):
             ),
 
             "volume_margin_percent": volume_margin_percent,
+
+            "internal_height": self.internal_height(),
+            "liquid_level": liquid_level,
+            "liquid_level_datum": (
+                liquid_level_datum
+                if liquid_level is not None
+                else None
+            ),
+            "liquid_volume": liquid_volume,
+            "liquid_fill_fraction": liquid_fill_fraction,
 
             "external_area": Area(
                 external_area,

@@ -195,6 +195,7 @@ Warnings
 • [GEOMETRY_WARNING] Bundle diameter uses Sinnott Table 12.4, which is for a pitch of 1.25 do; the pitch here is 1.417 do
 • [ASSUMPTION_WARNING] Sieder-Tate (mu/mu_w)^0.14 taken as 1 on the shell side: no hot_wall_viscosity given
 • [ASSUMPTION_WARNING] Sieder-Tate (mu/mu_w)^0.14 taken as 1 on the tube side: no cold_wall_viscosity given
+• [ASSUMPTION_WARNING] Condensate properties guessed (density: 50 x the vapour density, viscosity: 3e-4 Pa s, k: 0.1 W/m K): no usable liquid properties from the hot stream's component; give condensate_density, condensate_viscosity, condensate_k
 • Tube velocity high (2.27 m/s)
 ```
 
@@ -258,6 +259,8 @@ The thermal check passes, with the 111.8 m² installed against the 106.5 m² the
 - Shell side: 40.32 kPa against a 2 psi (13.79 kPa) limit
 
 The engine also flags both velocities: the shell-side vapor velocity as high, and the 2.27 m/s cooling-water velocity as above the 2.0 m/s the condenser service allows in the tubes, so the hydraulic check fails as well. The pressure-drop failure ranks first, and the exchanger status is reported as **PRESSURE_DROP_FAILURE**.
+
+The warnings also record that the condensate properties were guessed: `OrganicLiquid` is a placeholder that does not describe a liquid separately from its vapour. Give `condensate_density`, `condensate_viscosity` and `condensate_k` to set them.
 
 This demonstrates one of the strengths of the ProcessPI HeatExchangerEngine—it evaluates **both thermal and hydraulic performance**, rather than relying solely on heat duty calculations.
 
