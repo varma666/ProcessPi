@@ -142,14 +142,18 @@ def test_unconnected_and_zero_flow_inlets_are_skipped():
     assert out.temperature.value == pytest.approx(303.15, abs=1e-9)
 
 
-def test_an_outlet_above_its_bubble_point_is_flagged():
+def test_an_outlet_above_its_bubble_point_is_flashed():
     # Benzene near its boiling point mixed with toluene near its boiling point:
     # the mixture's bubble point (about 92 C at 1 atm for this composition) is
-    # below the mixed temperature, so the liquid outlet would partly boil.
+    # below the liquid-mixing temperature, so the outlet partly boils. The
+    # mixer flashes it (tests/test_mixer_flash.py checks the balances).
     unit, out = mix(stream("b", Benzene(), 79, 1.0, phase="liquid"), stream("t", Toluene(), 110, 1.0, phase="liquid"))
-    with pytest.warns(UserWarning, match="flash calculation"):
-        unit.simulate()
-    assert out.phase == "liquid"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        data = unit.simulate()
+    assert out.phase == "two-phase" and data["phase"] == "two-phase"
+    assert 0.0 < out.vapor_fraction < 1.0
+    assert out.mass_flow().value == pytest.approx(2.0, rel=1e-12)
 
 
 def test_a_subcooled_outlet_gives_no_warning():
@@ -160,8 +164,6 @@ def test_a_subcooled_outlet_gives_no_warning():
 
 
 @pytest.mark.parametrize("make, error, match", [
-    (lambda: mix(stream("w", Water(), 20, 1.0), stream("n", Nitrogen(), 20, 1.0, phase="gas")),
-     NotImplementedError, "liquid and gas"),
     (lambda: mix(stream("w", Water(), 20, 1.0),
                  MaterialStream("x", temperature=Temperature(20, "C"), pressure=ATM, mass_flow=MassFlowRate(1, "kg/s"),
                                 density=Density(1000, "kg/m3"), specific_heat=SpecificHeat(4180, "J/kgK"))),

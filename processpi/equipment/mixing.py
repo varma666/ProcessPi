@@ -26,16 +26,21 @@ own temperature to the outlet temperature,
 
     sum_i m_i * integral(cp_i dT, T_out, T_i) = 0
 
-Every inlet must be in the same single phase (all liquid or all gas). Mixing
-across phases, or an outlet that partly vaporises, is a flash calculation and
-is refused here.
+When every inlet is in the same single phase and the mixed outlet stays in
+that phase, that is the whole calculation. Otherwise (a liquid and a vapour
+inlet, a two-phase inlet such as a Valve outlet, or an outlet that would boil
+or condense at its own state) the outlet is flashed: the same ideal-mixing
+energy balance, with heat capacities in each inlet's own phase and heats of
+vaporisation for the moles that change phase, is solved for the outlet
+temperature at zero duty, with Raoult's-law equilibrium (``FlashDrum``'s
+``heat_of_feeds`` and ``solve_flash``). The outlet may then be two-phase, with
+its molar vapour fraction in ``stream.vapor_fraction``.
 
 The Splitter divides one stream into fixed fractions; every outlet has the
 inlet's temperature, pressure, composition and phase.
 """
 
 import copy
-import warnings
 from math import isfinite
 from typing import Dict, List, Mapping, Optional, Sequence, Union
 
@@ -165,15 +170,17 @@ class Mixer(Equipment):
 
         moles: Dict[type, float] = {}          # mol/s of each species
         feeds = []                             # (species, T in K, P, phase, kg/s)
+        used = []                              # (stream, species, kg/s), for a flash
         phases = set()
         for s in inlets:
             species = _species(s, self.name)
             if s.temperature is None or s.pressure is None:
                 raise ValueError(f"{self.name}: stream '{s.name}' needs a temperature and a pressure.")
             phase = _phase_name(s.phase or s.component.phase())
-            if phase not in ("liquid", "gas"):
+            if phase not in ("liquid", "gas", "two-phase"):
                 raise NotImplementedError(
-                    f"{self.name}: stream '{s.name}' is {phase}; the mixer takes single-phase streams only."
+                    f"{self.name}: stream '{s.name}' is {phase}; the mixer takes liquid, gas or "
+                    "two-phase streams."
                 )
             mw = float(s.component.molecular_weight)
             m = _mass_flow_kg_s(s, mw, self.name)
@@ -185,30 +192,56 @@ class Mixer(Equipment):
             for cls, x in species.items():
                 moles[cls] = moles.get(cls, 0.0) + n * x
             feeds.append((species, s.temperature.to("K").value, s.pressure, phase, m))
+            used.append((s, species, m))
             phases.add(phase)
 
         if not feeds:
             raise ValueError(f"{self.name}: every inlet has zero flow.")
-        if len(phases) > 1:
-            raise NotImplementedError(
-                f"{self.name}: the inlets are liquid and gas. Mixing across phases needs a "
-                "flash calculation, which the mixer does not do."
-            )
-        phase = phases.pop()
 
         if self.pressure is not None:
             p_out = self.pressure
         else:
             p_out = min((f[2] for f in feeds), key=lambda p: p.to("Pa").value)
-        t_out = self._outlet_temperature(feeds, p_out, phase)
 
         n_total = sum(moles.values())
         species_out = {cls: n / n_total for cls, n in moles.items()}
         mass_out = sum(f[4] for f in feeds)
+
+        if len(phases) == 1 and next(iter(phases)) in ("liquid", "gas"):
+            phase = phases.pop()
+            t_out = self._outlet_temperature(feeds, p_out, phase)
+            temperature = Temperature(t_out, "K")
+            if self._stays(species_out, temperature, p_out, phase):
+                component = _state(species_out, temperature, p_out, phase)
+                _write_state(outlet, component, temperature, p_out, phase, mass_out)
+                self.data = {
+                    "outlet_temperature": temperature,
+                    "outlet_pressure": p_out,
+                    "mass_flow": MassFlowRate(mass_out, "kg/s"),
+                    "molar_flow": MolarFlowRate(n_total, "mol/s"),
+                    "composition": dict(outlet.components),
+                    "phase": phase,
+                }
+                return self.data
+
+        return self._flash(outlet, used, moles, species_out, n_total, p_out, mass_out)
+
+    def _flash(self, outlet, used, moles, species_out, n_total: float, p_out: Pressure,
+               mass_out: float) -> Dict:
+        """Mix and flash at zero duty: the outlet temperature and split from the energy balance."""
+        from .flash import feed_vapor_moles, solve_flash, write_flashed_outlet
+
+        feeds = []
+        for s, species, m in used:
+            n_s = m * 1000.0 / float(s.component.molecular_weight)
+            n_i = {cls: n_s * x for cls, x in species.items()}
+            feeds.append((n_i, feed_vapor_moles(s, species, n_i), s.temperature.to("K").value, s.pressure))
+        t_start = sum(m * s.temperature.to("K").value for s, _, m in used) / mass_out
+        t_out, k, vapor, liquid = solve_flash(self.name, species_out, moles, feeds,
+                                              p_out.to("Pa").value, 0.0, t_start)
         temperature = Temperature(t_out, "K")
-        component = _state(species_out, temperature, p_out, phase)
-        self._check_phase(species_out, temperature, p_out, phase)
-        _write_state(outlet, component, temperature, p_out, phase, mass_out)
+        phase, psi = write_flashed_outlet(outlet, species_out, n_total, vapor, liquid,
+                                          temperature, p_out, mass_out)
 
         self.data = {
             "outlet_temperature": temperature,
@@ -217,6 +250,8 @@ class Mixer(Equipment):
             "molar_flow": MolarFlowRate(n_total, "mol/s"),
             "composition": dict(outlet.components),
             "phase": phase,
+            "vapor_fraction": psi,
+            "k_values": {cls.name: kv for cls, kv in k.items()},
         }
         return self.data
 
@@ -257,19 +292,14 @@ class Mixer(Equipment):
                 return t
         raise RuntimeError(f"{self.name}: the outlet temperature did not converge.")
 
-    def _check_phase(self, species, temperature: Temperature, pressure: Pressure, phase: str) -> None:
-        """Warn when the mixed outlet would not be in the inlets' phase at its own state."""
+    @staticmethod
+    def _stays(species, temperature: Temperature, pressure: Pressure, phase: str) -> bool:
+        """True when the mixed outlet is still in the inlets' phase at its own state."""
         try:
             free = _state(species, temperature, pressure, None).phase()
         except (ValueError, OverflowError):
-            return
-        if _phase_name(free) != phase:
-            warnings.warn(
-                f"{self.name}: the outlet is taken as {phase}, but at {temperature.to('C')} "
-                f"and {pressure.to('bar')} it would be {free}. A flash calculation is "
-                "needed for that outlet.",
-                stacklevel=3,
-            )
+            return True
+        return _phase_name(free) == phase
 
 
 class Splitter(Equipment):

@@ -60,8 +60,41 @@ inlets are skipped.
   mixing): each inlet's heat capacity is integrated from its own temperature
   to the outlet temperature.
 - Outlet pressure: the lowest inlet pressure, unless `pressure` is given.
-- All inlets must be in the same single phase. If the mixed outlet would boil
-  (or condense) at its state, a warning says a flash is needed.
+- Inlets may be liquid, gas or two-phase (a `Valve` outlet, say). When they
+  are not all in one phase, or the mixed outlet would boil or condense at its
+  state, the outlet is flashed: the same energy balance as an adiabatic
+  `FlashDrum` with every inlet as a feed, at the outlet pressure. The outlet
+  can then be two-phase, with `stream.vapor_fraction`, and `data` adds
+  `vapor_fraction` and `k_values`.
+
+Steam into cold water, 1 kg/s each at 1 atm:
+
+```python
+from processpi.components import Water
+from processpi.equipment import Mixer
+from processpi.streams import MaterialStream
+from processpi.units import MassFlowRate, Pressure, Temperature
+
+p = Pressure(1, "atm")
+water = MaterialStream("water", component=Water(temperature=Temperature(20, "C"), pressure=p, phase="liquid"),
+                       temperature=Temperature(20, "C"), pressure=p, mass_flow=MassFlowRate(1, "kg/s"),
+                       phase="liquid")
+steam = MaterialStream("steam", component=Water(temperature=Temperature(150, "C"), pressure=p, phase="gas"),
+                       temperature=Temperature(150, "C"), pressure=p, mass_flow=MassFlowRate(1, "kg/s"),
+                       phase="gas")
+mixed = MaterialStream("mixed")
+
+mixer = Mixer("M-1")
+mixer.connect_inlet("in1", water)
+mixer.connect_inlet("in2", steam)
+mixer.connect_outlet("out", mixed)
+mixer.simulate()
+```
+
+The outlet is wet steam at the model's boiling point, 100.02 C, with
+`vapor_fraction` 0.447; the steam tables (IAPWS-95) give 0.448 for the same
+two inlets. With 0.1 kg/s of steam instead, all of it condenses and the water
+leaves at 78.66 C (IAPWS-95: 78.50 C).
 
 ## Splitter
 
