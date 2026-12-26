@@ -23,14 +23,13 @@ A class for handling heat flux measurements with automatic unit conversion.
 **Parameters:**
 
 * `value` : `float` or `int`  
-  The numeric value of the heat flux. Must be a non-negative number.  
+  The numeric value of the heat flux. It is signed: the sign is the direction of the heat flux, so a negative value is heat flowing the other way.  
 * `units` : `st`r, default=`'W/m2'`  
   The unit of the provided value. Must be one of the supported units.
 
 **Raises:**
 
-* **`ValueError`** : If `value` is negative.  
-* **`TypeError`** : If `units` is not a valid unit.
+* **`TypeError`** : If `value` is not a number, or `units` is not a valid unit.
 
 **Examples:**
 ```py

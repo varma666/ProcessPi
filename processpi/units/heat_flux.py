@@ -5,6 +5,10 @@ class HeatFlux(Variable):
     Represents Heat Flux (heat transfer rate per unit area).
     Default SI unit: W/m2 (Watts per square meter)
 
+    The value is signed: the sign is the direction of the heat flux. A
+    negative value is heat flowing the other way, for example the net
+    radiation between two surfaces when the first is the colder one.
+
     Example:
     q = HeatFlux(300, "W/m²")
     """
@@ -18,8 +22,14 @@ class HeatFlux(Variable):
     }
 
     def __init__(self, value, units="W/m2"):
-        if value < 0:
-            raise ValueError("Heat flux cannot be negative.")
+        # The sign check that used to be here (`if value < 0`) also turned away
+        # anything that cannot be compared with a number (a unit object, a
+        # string). The comparison is kept for that effect only, so the values
+        # accepted are the ones accepted before plus the negative ones.
+        try:
+            bool(value < 0)
+        except TypeError:
+            raise TypeError(f"Heat flux must be a number, got {type(value).__name__}") from None
         if units not in self._conversion:
             raise TypeError(f"{units} is not a valid unit for HeatFlux")
         base_value = value * self._conversion[units]

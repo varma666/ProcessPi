@@ -23,13 +23,14 @@ A class for handling power measurements with automatic unit conversion.
 **Parameters:**
 
 * `value` : `float` or `int`  
-  The numeric value of the power. Must be a non-negative number.  
+  The numeric value of the power. It is signed: the sign is the direction of the energy transfer, so an `EnergyStream` records a duty leaving the equipment as a negative `Power`.  
 * `units` : `str`, default=`'W'`  
   The unit of the provided value. Must be one of the supported units.
 
 **Raises:**
 
-* **`ValueError`** : If `value` is negative or units is not a valid `unit`.
+* **`TypeError`** : If `value` is not a number.  
+* **`ValueError`** : If units is not a valid `unit`.
 
 **Examples:**
 ```py

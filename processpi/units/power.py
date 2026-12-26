@@ -5,6 +5,9 @@ class Power(Variable):
     Represents a Power quantity.
     Default SI unit: watt (W).
 
+    The value is signed: the sign is the direction of the energy transfer. An
+    EnergyStream records a duty leaving the equipment as a negative Power.
+
     Example:
     p1 = Power(1000)           # 1000 W
     p2 = Power(1, "kW")        # 1 kilowatt
@@ -21,8 +24,14 @@ class Power(Variable):
     }
 
     def __init__(self, value, units="W"):
-        if value < 0:
-            raise ValueError("Power must be a non-negative value")
+        # The sign check that used to be here (`if value < 0`) also turned away
+        # anything that cannot be compared with a number (a unit object, a
+        # string). The comparison is kept for that effect only, so the values
+        # accepted are the ones accepted before plus the negative ones.
+        try:
+            bool(value < 0)
+        except TypeError:
+            raise TypeError(f"Power must be a number, got {type(value).__name__}") from None
         if units not in self._conversion:
             raise ValueError(f"{units} is not a valid unit for Power")
         base_value = value * self._conversion[units]

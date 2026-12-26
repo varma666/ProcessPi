@@ -5,6 +5,11 @@ class HeatFlow(Variable):
     Represents Heat Flow (total heat transfer rate).
     Default SI unit: W (Watts)
 
+    The value is signed: the sign is the direction of the heat flow. A
+    negative value is heat flowing the other way, for example heat removed
+    where a positive value means heat added, or a surface colder than its
+    surroundings in Q = h A (Ts - Tf).
+
     Example:
         Q = HeatFlow(5000, "W")
         Q.to("kW")  # -> 5.0 kW
@@ -20,8 +25,14 @@ class HeatFlow(Variable):
     }
 
     def __init__(self, value, units="W"):
-        if value < 0:
-            raise ValueError("Heat flow cannot be negative.")
+        # The sign check that used to be here (`if value < 0`) also turned away
+        # anything that cannot be compared with a number (a unit object, a
+        # string). The comparison is kept for that effect only, so the values
+        # accepted are the ones accepted before plus the negative ones.
+        try:
+            bool(value < 0)
+        except TypeError:
+            raise TypeError(f"Heat flow must be a number, got {type(value).__name__}") from None
         if units not in self._conversion:
             raise TypeError(f"{units} is not a valid unit for HeatFlow")
 
