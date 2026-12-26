@@ -92,18 +92,29 @@ def rachford_rice(z: Mapping, k: Mapping) -> float:
     Molar vapour fraction V/F of feed z with K values k (same keys), from
     Perry's 8th ed. Eq. (13-14). Returns 0 for a feed at or below its bubble
     point and 1 for one at or above its dew point. An infinite K (a
-    supercritical component) contributes z_i / (V/F).
+    supercritical component) contributes z_i / (V/F), the limit of its term
+    for K -> infinity. A K of zero (a component with no vapour pressure to
+    speak of: a wax, a salt, a heavy oil) contributes -z_i / (1 - V/F), which
+    falls without bound as V/F -> 1: such a feed is never all vapour. A
+    component with z_i = 0 is not in the feed and is left out.
     """
+    present = [i for i, zi in z.items() if zi > 0.0]
+
     def f(psi: float) -> float:
         total = 0.0
-        for i, zi in z.items():
+        for i in present:
             if k[i] == inf:
-                total += zi / psi
-            else:
-                total += zi * (k[i] - 1.0) / (1.0 + psi * (k[i] - 1.0))
+                total += z[i] / psi
+                continue
+            denominator = 1.0 + psi * (k[i] - 1.0)
+            if denominator <= 0.0:
+                # psi = 1 and K = 0, or a K so far below 1e-16 that "K - 1"
+                # is exactly -1: the term's limit from below.
+                return -inf
+            total += z[i] * (k[i] - 1.0) / denominator
         return total
 
-    if all(k[i] != inf for i in z) and f(0.0) <= 0.0:
+    if all(k[i] != inf for i in present) and f(0.0) <= 0.0:
         return 0.0
     if f(1.0) >= 0.0:
         return 1.0
