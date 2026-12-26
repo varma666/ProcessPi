@@ -1,12 +1,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
+import copy
+import math
+from typing import Any, Dict, List
 
 from processpi.calculations.heat_transfer.hx_kern import (
     CondensationHTC,
     LatentDuty,
 )
+from processpi.units.temperature import Temperature
 
 from .shell_and_tube import ShellAndTubeHX
 
@@ -21,10 +24,23 @@ class CondenserHX(ShellAndTubeHX):
 
     _PHASE_CHANGE_SERVICE = "condenser"
 
+    # The condensate (liquid film) properties of the Nusselt equation:
+    # (name, spec that gives it, component method, unit, the guess when
+    # neither the spec nor the component gives it).
+    _CONDENSATE_PROPERTIES = (
+        ("density", "condensate_density", "density", "kg/m3",
+         "50 x the vapour density"),
+        ("viscosity", "condensate_viscosity", "viscosity", "Pa·s",
+         "3e-4 Pa s"),
+        ("k", "condensate_k", "thermal_conductivity", "W/mK",
+         "0.1 W/m K"),
+    )
+
     def __init__(self, *args: Any, method: str = "kern", **kwargs: Any):
         super().__init__(*args, method=method, **kwargs)
 
         self.service_type = "condenser"
+        self._condensate_basis: Dict[str, Any] | None = None
         self.orientation = str(
             self.specs.get("orientation", "horizontal")
         ).lower()
@@ -189,6 +205,133 @@ class CondenserHX(ShellAndTubeHX):
         """Use Ft = 1 for the current idealized phase-change model."""
         return 1.0
 
+    def _component_condensate(
+        self,
+        hot: Dict[str, float],
+        names: List[str],
+        vapor_density: float,
+    ) -> Dict[str, float] | None:
+        """Return the hot stream's component as a liquid, or None.
+
+        ``names`` are the condensate properties wanted. The component is
+        asked for each at the condensing temperature and the stream
+        pressure, as a liquid and as a gas, the way ``_evaluate_props``
+        asks for the stream's own properties.
+
+        The liquid values are used only when every one is finite and
+        higher than the gas value: a liquid is denser, more viscous and
+        more conductive than its own vapour. A component that returns the
+        same number in both phases does not describe a condensate. That
+        covers the placeholders (Gas, Vapor, Oil, OrganicLiquid,
+        InorganicLiquid), Steam (CoolProp at T and P, whatever the phase),
+        a component built with a fixed property, and missing liquid data.
+
+        The liquid density must also be above ``vapor_density``, the
+        density the exchanger has for the hot stream. That one is a
+        liquid's when the stream was not given as a vapour.
+        """
+        stream = self.hot_in
+        component = getattr(stream, "component", None)
+        if component is None or not hasattr(component, "_phase"):
+            return None
+
+        def state(phase: str):
+            fluid = copy.copy(component)
+            fluid.temperature = Temperature(hot["t_k"], "K")
+            if getattr(stream, "pressure", None) is not None:
+                fluid.pressure = stream.pressure
+            fluid._phase = phase
+            return fluid
+
+        values: Dict[str, float] = {}
+        try:
+            liquid, vapour = state("liquid"), state("gas")
+            for name, _, method, unit, _ in self._CONDENSATE_PROPERTIES:
+                if name not in names:
+                    continue
+                as_liquid = self._safe_float(
+                    getattr(liquid, method)().to(unit), name
+                )
+                as_vapour = self._safe_float(
+                    getattr(vapour, method)().to(unit), name
+                )
+                if not (
+                    math.isfinite(as_liquid)
+                    and as_liquid > 0.0
+                    and as_liquid > as_vapour
+                ):
+                    return None
+                values[name] = as_liquid
+        except (AttributeError, TypeError, ValueError, ArithmeticError):
+            return None
+
+        if "density" in values and not values["density"] > vapor_density:
+            return None
+        return values
+
+    def _condensate_properties(
+        self,
+        hot: Dict[str, float],
+    ) -> Dict[str, Any]:
+        """Return the condensate film properties and where each came from.
+
+        Each of density, viscosity and conductivity is, in this order:
+        "given" (a ``condensate_*`` spec), "component" (the hot stream's
+        component as a liquid at the condensing temperature, see
+        ``_component_condensate``) or "default" (the guess the condenser
+        made before: 50 times the vapour density, 3e-4 Pa s, 0.1 W/m K).
+        """
+        vapor_density = max(float(hot.get("density", 1.0)), 0.1)
+        defaults = {
+            "density": vapor_density * 50.0,
+            "viscosity": 3e-4,
+            "k": 0.1,
+        }
+        missing = [
+            name
+            for name, spec, _, _, _ in self._CONDENSATE_PROPERTIES
+            if self.specs.get(spec) is None
+        ]
+        from_component = (
+            self._component_condensate(hot, missing, vapor_density)
+            if missing
+            else None
+        )
+
+        values: Dict[str, float] = {}
+        source: Dict[str, str] = {}
+        for name, spec, _, _, _ in self._CONDENSATE_PROPERTIES:
+            if name not in missing:
+                values[name], source[name] = float(self.specs[spec]), "given"
+            elif from_component is not None:
+                values[name], source[name] = from_component[name], "component"
+            else:
+                values[name], source[name] = defaults[name], "default"
+
+        guessed = [
+            (name, spec, guess)
+            for name, spec, _, _, guess in self._CONDENSATE_PROPERTIES
+            if source[name] == "default"
+        ]
+        if guessed:
+            self._warn_with_category(
+                "ASSUMPTION_WARNING",
+                "Condensate properties guessed ("
+                + ", ".join(f"{name}: {guess}" for name, _, guess in guessed)
+                + "): no usable liquid properties from the hot stream's "
+                "component; give "
+                + ", ".join(spec for _, spec, _ in guessed),
+            )
+
+        # The numerical floors the condenser always applied.
+        return {
+            "temperature_K": float(hot["t_k"]),
+            "density_kg_m3": max(values["density"], vapor_density + 1.0),
+            "viscosity_Pa_s": max(values["viscosity"], 1e-5),
+            "k_W_mK": max(values["k"], 0.01),
+            "source": source,
+        }
+
     def _calculate_condensation_htc(
         self,
         hot: Dict[str, float],
@@ -197,22 +340,11 @@ class CondenserHX(ShellAndTubeHX):
         """Estimate condensation-side heat-transfer coefficient."""
         vapor_density = max(float(hot.get("density", 1.0)), 0.1)
 
-        liquid_density = max(
-            float(
-                self.specs.get(
-                    "condensate_density", vapor_density * 50.0
-                )
-            ),
-            vapor_density + 1.0,
-        )
-        liquid_viscosity = max(
-            float(self.specs.get("condensate_viscosity", 3e-4)),
-            1e-5,
-        )
-        liquid_k = max(
-            float(self.specs.get("condensate_k", 0.1)),
-            0.01,
-        )
+        condensate = self._condensate_properties(hot)
+        self._condensate_basis = condensate
+        liquid_density = condensate["density_kg_m3"]
+        liquid_viscosity = condensate["viscosity_Pa_s"]
+        liquid_k = condensate["k_W_mK"]
 
         latent_heat_j_kg = self._latent_heat_j_kg()
         delta_t = max(
@@ -338,9 +470,19 @@ class CondenserHX(ShellAndTubeHX):
         ).lower()
 
         if orientation == "vertical":
-            condensate_density = float(
-                self.specs.get("condensate_density", 850.0)
-            )
+            # The same condensate density as the film coefficient: the one
+            # given, else the component's as a liquid, else the 850 kg/m3
+            # this head always used.
+            condensate_density = self.specs.get("condensate_density")
+            if condensate_density is None:
+                hot, _ = self._hot_cold_props(tube, shell)
+                condensate = self._condensate_properties(hot)
+                condensate_density = (
+                    condensate["density_kg_m3"]
+                    if condensate["source"]["density"] == "component"
+                    else 850.0
+                )
+            condensate_density = float(condensate_density)
             tube_length = max(
                 float(geometry.get("tube_length", 6.0)),
                 0.0,
@@ -366,6 +508,7 @@ class CondenserHX(ShellAndTubeHX):
                 "phase_change": True,
                 "orientation": self.orientation,
                 "condensing_side": self.condensing_side,
+                "condensate_properties": self._condensate_basis,
                 "convergence_status": results.get("status", "OK"),
                 "warnings": list(
                     dict.fromkeys(
