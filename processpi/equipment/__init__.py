@@ -12,6 +12,7 @@ from .heater import Heater
 from .separator import ComponentSeparator
 from .pressure_change import Compressor, Pump
 from .pipe_segment import PipeSegment
+from .reactor import ConversionReactor, Reaction
 
 __all__ = [
     "HeatExchanger",
@@ -42,4 +43,6 @@ __all__ = [
     "Pump",
     "Compressor",
     "PipeSegment",
+    "ConversionReactor",
+    "Reaction",
 ]
