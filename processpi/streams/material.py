@@ -76,9 +76,25 @@ class MaterialStream:
         # --------------------
         self.component = component
         if component:
-            # Pull props if available
-            self.density = density or getattr(component,"density", None)()
-            self.specific_heat = specific_heat or getattr(component,"specific_heat", None)()
+            # Pull props if available. A two-phase stream (one given phase
+            # "two-phase", or a mixture between its bubble and dew points) has
+            # no single density or heat capacity: it keeps only the ones given,
+            # and is still a feed that a FlashDrum or a Valve can take.
+            two_phase = phase is not None and str(phase).strip().lower() == "two-phase"
+            if not two_phase:
+                try:
+                    self.density = density or getattr(component,"density", None)()
+                    self.specific_heat = specific_heat or getattr(component,"specific_heat", None)()
+                except ValueError:
+                    # A Mixture refuses its properties between the bubble and
+                    # dew points. Any other refusal is passed on as before.
+                    own_phase = getattr(component, "phase", None)
+                    if not (callable(own_phase) and own_phase() == "two-phase"):
+                        raise
+                    two_phase = True
+            if two_phase:
+                self.density = density
+                self.specific_heat = specific_heat
             mole_fractions = getattr(component, "mole_fractions", None)
             if callable(mole_fractions):
                 # A Mixture: its species and their molecular weights.
