@@ -28,6 +28,12 @@ class DistillationStageCount(CalculationBase):
                                               # Equilibrium data: y = f(x). You can pass:
                                               #   - list of (x,y) pairs (monotonic in x), OR
                                               #   - a callable y_eq(x)
+                                              # A list must cover the column: its
+                                              # lowest x at or below xB and its
+                                              # highest y above xD. A measured
+                                              # table that stops short can be
+                                              # completed with the pure-component
+                                              # end points (0, 0) and (1, 1).
             total_condenser: bool = True       # If True, add total condenser stage
             partial_reboiler: bool = True      # If True, count reboiler as a stage
             max_stages: int = 300              # Safety limit for stepping
@@ -98,6 +104,25 @@ class DistillationStageCount(CalculationBase):
             eq_curve = self.inputs["eq_curve"]
             if not (callable(eq_curve) or (isinstance(eq_curve, list) and all(len(t) == 2 for t in eq_curve))):
                 raise ValueError("eq_curve must be a callable y_eq(x) or a list of (x,y) pairs.")
+            if isinstance(eq_curve, list) and eq_curve:
+                # Outside the table the curve is not known. The stepping used
+                # to take "no equilibrium point found" for "bottoms reached":
+                # a table ending below xD returned one stage, and a table
+                # starting above xB stopped a stage or more early.
+                y_top = max(float(t[1]) for t in eq_curve)
+                x_low = min(float(t[0]) for t in eq_curve)
+                if y_top <= xD:
+                    raise ValueError(
+                        f"The equilibrium data stop at y = {y_top:g}, which is not above xD = {xD:g}, "
+                        "so the top stage cannot be stepped. Add points beyond the distillate "
+                        "composition, for example the pure-component end point (1, 1)."
+                    )
+                if x_low > xB:
+                    raise ValueError(
+                        f"The equilibrium data start at x = {x_low:g}, above xB = {xB:g}, "
+                        "so the last stages cannot be stepped. Add points down to the bottoms "
+                        "composition, for example the pure-component end point (0, 0)."
+                    )
 
     def calculate(self) -> Dict:
         mode = self.inputs.get("mode", "fenske").lower()
@@ -186,6 +211,13 @@ class DistillationStageCount(CalculationBase):
             # so a search confined to [xB, xD] finds no root there and the
             # stepping stalled until max_stages.
             x_eq = self._x_from_y_on_eq(y_cur, y_eq, x_min=0.0, x_max=1.0)
+            if x_eq is None and y_cur > y_eq(1.0):
+                # No liquid is in equilibrium with this vapour: the curve
+                # tops out below it. That is not the bottoms.
+                raise ValueError(
+                    f"The equilibrium curve stops at y = {y_eq(1.0):g}, below the vapour "
+                    f"composition y = {y_cur:g} of stage {stages + 1}, so that stage cannot be stepped."
+                )
             if x_eq is None or x_eq <= xB:
                 # This step reaches the bottoms composition: it is the last
                 # stage, the partial reboiler.
