@@ -110,6 +110,40 @@ class TubeCountFromArea(CalculationBase):
 
 
 class ShellDiameterEstimate(CalculationBase):
+    """Diameter of the circle that holds ``tube_count`` tubes on a square pitch.
+
+    On a square pitch each tube takes a cell of ``tube_pitch**2`` of the tube
+    sheet, so the tubes need ``tube_count * tube_pitch**2``. Set equal to the
+    circle ``pi * D**2 / 4``::
+
+        D = 2 / sqrt(pi) * tube_pitch * sqrt(tube_count)
+          = 1.128 * tube_pitch * sqrt(tube_count)
+
+    The result is in the unit of ``tube_pitch`` (metres for a ``Length``).
+
+    It is the circle of the tube field, so a lower bound for the shell inside
+    diameter: the clearance between bundle and shell, the pass partition
+    lanes and the tubes left out at the nozzles are not included. On a
+    triangular pitch a tube takes ``sqrt(3) / 2`` of the square cell, so
+    multiply the result by ``(sqrt(3) / 2) ** 0.5 = 0.931``.
+
+    The constant used to be 0.637, which is ``2 / pi``. That is the constant
+    of this same estimate written with the heat transfer area
+    ``A = pi * d_o * L * tube_count`` instead of the tube count,
+    ``D = (2 / pi) * tube_pitch * sqrt(A / (d_o * L))``. Used with
+    ``sqrt(tube_count)`` it gave a shell 44 percent too small: at the usual
+    pitch of 1.25 tube diameters, less cross-section than the tubes
+    themselves.
+
+    Check: Perry's Chemical Engineers' Handbook, 8th ed., p. 11-43,
+    Eq. (11-75a), tube count of a one-pass bundle on a square pitch of 1.25
+    tube diameters: ``Nt = 593.6 + 33.52 C + 0.3782 C**2 - 0.0012 C**3 +
+    0.0001 C**4`` with ``C = D / d - 36`` and D the bundle outside diameter.
+    At C = 0, D = 36 d holds 593.6 tubes; this estimate gives
+    ``1.128 * 1.25 d * sqrt(593.6) = 34.4 d``, 4.5 percent under (Perry's
+    count leaves out tubes at the shell nozzle).
+    """
+
     def validate_inputs(self):
         for key in ("tube_count", "tube_pitch"):
             if key not in self.inputs:
@@ -118,7 +152,7 @@ class ShellDiameterEstimate(CalculationBase):
     def calculate(self):
         n_t = self._get_value(self.inputs["tube_count"], "tube_count")
         p_t = self._get_value(self.inputs["tube_pitch"], "tube_pitch")
-        return 0.637 * p_t * (n_t ** 0.5)
+        return 2.0 / math.sqrt(math.pi) * p_t * (n_t ** 0.5)
 
 
 class DarcyDrop(CalculationBase):
