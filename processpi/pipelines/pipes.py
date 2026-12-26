@@ -85,6 +85,45 @@ def as_length(value: Any, bare_unit: str, what: str) -> Optional[Length]:
     raise TypeError(f"{what} must be a Length, not {value!r}")
 
 
+def _as_fluid_property(value: Any, unit_class: type, bare_unit: str, what: str, example: str) -> Any:
+    if value is None or isinstance(value, unit_class):
+        return value
+    if _is_bare_number(value):
+        _warn_at_caller(
+            f"{what} was given as a bare number and is taken in {bare_unit}. "
+            f"Pass a {unit_class.__name__} to state the unit, e.g. {example}."
+        )
+        return unit_class(float(value), bare_unit)
+    raise TypeError(
+        f"{what} must be a {unit_class.__name__} (e.g. {example}) or a number in "
+        f"{bare_unit}, not {type(value).__name__} ({value!r})"
+    )
+
+
+def as_density(value: Any, what: str) -> Optional[Density]:
+    """
+    A density input as a Density; a bare number is read in kg/m3, the SI
+    unit, with a UserWarning naming that unit.
+
+    Raises:
+        TypeError: For anything that is neither a Density nor a number: an
+            object of another unit class or a string such as "930 kg/m3".
+    """
+    return _as_fluid_property(value, Density, "kg/m3", what, 'Density(930, "kg/m3")')
+
+
+def as_viscosity(value: Any, what: str) -> Optional[Viscosity]:
+    """
+    A viscosity input as a Viscosity; a bare number is read as a dynamic
+    viscosity in Pa·s, the SI unit (as `ReynoldsNumber` reads it), with a
+    UserWarning naming that unit.
+
+    Raises:
+        TypeError: For anything that is neither a Viscosity nor a number.
+    """
+    return _as_fluid_property(value, Viscosity, "Pa·s", what, 'Viscosity(0.91, "cP")')
+
+
 def resolve_diameters(
     nominal_diameter: Optional[Diameter],
     internal_diameter: Optional[Diameter],

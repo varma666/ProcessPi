@@ -27,6 +27,7 @@ Configures the `PipelineEngine` instance by processing input parameters, convert
 | `inlet_pressure` | `in_pressure`, `pin`, `p_in`                    |
 | `outlet_pressure`| `out_pressure`, `pout`, `p_out`                 |
 
+- **Fluid properties:** a `fluid` component, or `density` and `viscosity` given as a `Density` and a `Viscosity` (`Density(930, "kg/m3")`, `Viscosity(0.91, "cP")`); when both are given, the `density` and `viscosity` are used over the fluid's. A single pipe with a size and a network of sized pipes run without a `fluid`; sizing needs one, for its recommended velocity range. A bare number is read in the SI unit, a density in kg/m3 and a dynamic viscosity in Pa·s (`viscosity=0.00091` is 0.91 cP), with a `UserWarning` that names the unit. An object of another unit class, or a string, raises `TypeError`.
 - **Pipe size:** `nominal_diameter` and `internal_diameter` are separate inputs:
   - `nominal_diameter` is the pipe size, an NPS (`Diameter(4, "in")`) or a DN in millimetres (`Diameter(100, "mm")`, which is NPS 4). The internal diameter is looked up for `schedule` (default `"STD"`) in the ASME B36.10M / B36.19M table: NPS 4 STD is 102.26 mm.
   - `internal_diameter` is the bore, used as given.
