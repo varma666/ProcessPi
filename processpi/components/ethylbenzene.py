@@ -59,7 +59,9 @@ class Ethylbenzene(Component):
     # Vapour thermal conductivity, DIPPR Eq. 102, W/(m K), 409.35-1000 K:
     # Table 2-314, p. 2-435 (cmpd. no. 129, Ethylbenzene).
     _vapor_thermal_conductivity_constants = [0.000017537, 1.3144, 560.65, 0]
-    _vapor_pressure_constants = [89.063, -7733.30, -9.917, 5.99e-06, 2.0]
+    # Vapour pressure, Pa: Perry's 8th ed., Table 2-8, p. 2-57 (cmpd. no. 129).
+    # C2 was -7733.30 and C4 was cut to 5.99e-06.
+    _vapor_pressure_constants = [89.063, -7733.70, -9.917, 5.9860e-06, 2.0]
     _enthalpy_constants = [5.4805e-7, 0.39524,0,0,0]
     # Vapour viscosity, DIPPR Eq. 102, Pa s, 178.20-1000 K:
     # Table 2-312, p. 2-423 (cmpd. no. 129, Ethylbenzene).

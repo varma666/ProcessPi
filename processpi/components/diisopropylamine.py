@@ -50,7 +50,9 @@ class DiisopropylAmine(Component):
     _critical_acentric_factor = 0.3883
 
     _density_constants = [0.6181, 0.25786, 523.1, 0.271]
-    _specific_heat_constants = [98434,429.40,0,0,0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-166 (cmpd. no. 100).
+    # C2 was 429.40 (a zero dropped).
+    _specific_heat_constants = [98434,429.04,0,0,0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 300-1500 K:
     # Table 2-156, p. 2-177 (cmpd. no. 100, Di-isopropyl amine).
     _ideal_gas_heat_capacity_constants = [1.1384E5, 2.5747E5, 0.7384E3, 1.62E5, 2143]

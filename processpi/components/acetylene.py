@@ -50,7 +50,9 @@ class Acetylene(Component):
     _critical_acentric_factor = 0.1912
 
     _density_constants = [2.4507, 0.27448, 308.3, 0.28752]
-    _specific_heat_constants = [-122020,3082.70,-15.894,0.02773,0]
+    # Liquid Cp, J/(kmol K): Perry's 8th ed., Table 2-153, p. 2-165 (cmpd. no. 7).
+    # C3 was -15.894 and C4 was cut to 0.02773.
+    _specific_heat_constants = [-122020,3082.70,-15.895,0.027732,0]
     # Ideal-gas Cp, DIPPR Eq. 107, J/(kmol K), 200-1500 K:
     # Table 2-156, p. 2-176 (cmpd. no. 7, Acetylene).
     _ideal_gas_heat_capacity_constants = [0.3199E5, 0.5424E5, 1.594E3, 0.4325E5, 607.1]

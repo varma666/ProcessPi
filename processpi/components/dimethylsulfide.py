@@ -59,7 +59,9 @@ class DimethylSulfide(Component):
     # Vapour thermal conductivity, DIPPR Eq. 102, W/(m K), 310.48-1000 K:
     # Table 2-314, p. 2-435 (cmpd. no. 117, Dimethyl sulfide).
     _vapor_thermal_conductivity_constants = [0.00023614, 0.9204, 638, 0]
-    _vapor_pressure_constants = [84.39, -5740.20, -9.6454, 1.01e-05, 2.0]
+    # Vapour pressure, Pa: Perry's 8th ed., Table 2-8, p. 2-56 (cmpd. no. 117).
+    # C2 was -5740.20 and C4 was cut to 1.01e-05.
+    _vapor_pressure_constants = [84.39, -5740.60, -9.6454, 1.0073e-05, 2.0]
     _enthalpy_constants = [3.9022e-7, 0.37731, 0, 0, 0]
     # Vapour viscosity, DIPPR Eq. 102, Pa s, 174.88-1000 K:
     # Table 2-312, p. 2-422 (cmpd. no. 117, Dimethyl sulfide).
