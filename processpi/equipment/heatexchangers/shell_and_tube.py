@@ -1036,6 +1036,18 @@ class ShellAndTubeHX(HeatExchanger):
     
         valid_passes = [1, 2, 4, 6, 8]
     
+        # A tube count is a whole number of tubes in every pass. The count that
+        # comes in is a multiple of the pass count that comes in, but not
+        # always of the pass count this check moves to (404 tubes are 50.5 per
+        # pass in 8 passes). It was rounded up to the new pass count only after
+        # this check had returned, so the tube velocity, the shell diameter and
+        # the shell velocity returned here, and the film coefficients, U and
+        # pressure drops worked out from them, belonged to the count before
+        # rounding while the design reported the count after it. Round here,
+        # always from the count that came in, so that the velocity that decides
+        # the passes is the velocity of the count that is reported.
+        tube_count = geometry["tube_count"]
+
         for _ in range(20):
     
             if v_min <= v_tube <= v_max:
@@ -1059,8 +1071,12 @@ class ShellAndTubeHX(HeatExchanger):
     
                 tube_passes = max(lower)
     
+            tube_count = self._round_tube_count_to_passes(
+                geometry["tube_count"], tube_passes
+            )
+
             tube_flow_area = max(
-                geometry["tube_count"] / tube_passes
+                tube_count / tube_passes
                 * area_per_tube_flow,
                 1e-12,
             )
@@ -1090,7 +1106,7 @@ class ShellAndTubeHX(HeatExchanger):
         # With the pass count the tube side has just settled on: the bundle of
         # 8 passes is larger than the bundle of 2 for the same tube count.
         bundle_diameter = self._calculate_bundle_diameter(
-            geometry["tube_count"], geometry["tube_od"], tube_passes
+            tube_count, geometry["tube_od"], tube_passes
         )
         min_shell_diameter = self._calculate_shell_diameter(bundle_diameter)
         shell_diameter = max(shell_diameter, min_shell_diameter)
@@ -1162,7 +1178,7 @@ class ShellAndTubeHX(HeatExchanger):
         return (
             v_tube,
             v_shell,
-            geometry["tube_count"],
+            tube_count,
             shell_diameter,
             tube_passes,
         )

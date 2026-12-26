@@ -159,13 +159,24 @@ def test_search_standard_tube_sizes_spec_reaches_the_selector():
     assert searched["geometry_history"][0][1] != pytest.approx(PREFERRED_TUBE_LENGTH)
 
     # The comparison of the final tube size, as it was, where the two runs
-    # still end on different sizes: 5% (16 mm x 2.5 m against 19 mm x 3 m,
-    # with and without the wall temperature change).
+    # still end on different sizes: 5%. The searched run does not settle; it
+    # moves between tube sizes, so where it ends follows every U on the way.
+    # It ended on 16 mm x 2.5 m (with and without the wall temperature
+    # change), picked from a cycle between 126 and 396 tubes. Its first and
+    # fourth passes move the tube passes (334 tubes from 2 to 4 passes: 336;
+    # 196 tubes from 4 to 6 passes: 198). Since the count is rounded inside
+    # the velocity check those passes have the velocity of their 336 and 198
+    # tubes (U errors 28.50% and 18.68% instead of 28.79% and 18.37%), the
+    # passes after them take another way, and the seventh comes within 5% on
+    # 25 mm x 3 m.
     preferred = _run(_benzene_cooler(u_tolerance_percent=5.0))
     searched = _run(_benzene_cooler(u_tolerance_percent=5.0, search_standard_tube_sizes=True))
     assert (_m(searched["tube_od"]), _m(searched["tube_length"])) != (
         _m(preferred["tube_od"]), _m(preferred["tube_length"]))
     assert (_m(preferred["tube_od"]), _m(preferred["tube_length"])) == (
         pytest.approx(PREFERRED_TUBE_OD), pytest.approx(PREFERRED_TUBE_LENGTH))
+    # Before the count was rounded inside the velocity check:
+    #   assert (_m(searched["tube_od"]), _m(searched["tube_length"])) == (
+    #       pytest.approx(0.016), pytest.approx(2.5))
     assert (_m(searched["tube_od"]), _m(searched["tube_length"])) == (
-        pytest.approx(0.016), pytest.approx(2.5))
+        pytest.approx(0.025), pytest.approx(3.0))
